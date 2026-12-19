@@ -92,3 +92,14 @@
   #board-panel.expanded #sketch{justify-content:flex-start;min-height:max-content}
   .activity-row{grid-template-columns:18px 1fr auto;padding:12px 4px;gap:6px}
 }
+.passkey, input.passkey {
+  font: 600 32px/1.3 ui-monospace, monospace;
+  text-align: center;
+  letter-spacing: .4em;
+  padding-left: calc(14px + .4em);
+  color: #215e4a;
+  user-select: all;
+}
+#join-requests .list-item {flex-wrap:wrap}
+#join-requests .item-info {min-width:140px;overflow-wrap:anywhere}
+#join-requests button {padding:8px 11px}

@@ -1,3 +1,4 @@
+import {signIn, restoreIdentity, seal, unseal} from './access.js';
 import {openBoard,closeBoard,canLeaveBoard} from './whiteboard.js';
 import {previewPDF, closePDF, readPDF, previewAttachment} from './reader.js';
 import {newKey,importKey,encrypt,decrypt,bytesToBase64,base64ToBytes} from './crypto.js';
@@ -11,7 +12,7 @@ function toast(message){$('#toast').textContent=message;$('#toast').hidden=false
 async function api(path,method='GET',body){
   const r=await fetch('/api'+path,{method,headers:{'Content-Type':'application/json','X-CSRF-Token':csrf||''},body:body===undefined?undefined:JSON.stringify(body)});
   const data=await r.json().catch(()=>({error:'Unexpected server response. Please try again.'}));
-  if(!r.ok){if(r.status===401&&user){closeBoard();closePDF();resetInbox();close();user=null;key=null;rawKey=null;sessionStorage.clear();$('#app').hidden=true;$('#auth').hidden=false;}throw Object.assign(new Error(data.error||'Request failed.'), {status:r.status});}return data;
+  if(!r.ok){if(r.status===401&&user){closeBoard();closePDF();resetInbox();close();user=null;key=null;rawKey=null;sessionStorage.clear();$('#app').hidden=true;$('#auth').hidden=false;}throw Object.assign(new Error(data.error||'Request failed.'), {status:r.status, legacy:data.legacy===true});}return data;
 }
 function on(id,event,fn){$(id).addEventListener(event,async e=>{try{await fn(e);}catch(error){toast(error.message);}});}
 function modal(title,html){$('#modal-title').textContent=title;$('#modal-body').innerHTML=html;if(!$('#modal').open)$('#modal').showModal();}
@@ -20,32 +21,166 @@ const close=()=>$('#modal').close();
 function empty(icon,text){return `<div class="empty"><span>${icon}</span>${text}</div>`;}
 function setAuth(mode){signup=mode;$('#name-field').hidden=!mode;$('#role-field').hidden=!mode;$('#auth-form').elements.name.required=mode;$('#auth-form').elements.password.autocomplete=mode?'new-password':'current-password';$('#auth-title').textContent=mode?'A new chapter starts here.':'Good to see you.';$('#auth-description').textContent=mode?'Create your account and find your classroom.':'Sign in to pick up where you left off.';$('#auth-submit').textContent=mode?'Create account →':'Sign in →';$('#signup-tab').classList.toggle('selected',mode);$('#login-tab').classList.toggle('selected',!mode);$('#auth-error').textContent='';}
 on('#login-tab','click',()=>setAuth(false));on('#signup-tab','click',()=>setAuth(true));
-bindForm('#auth-form',async form=>{try{const data=await api(signup?'/signup':'/login','POST',Object.fromEntries(new FormData(form)));csrf=data.csrf;user=data.user;form.reset();await start();}catch(e){$('#auth-error').textContent=e.message;}});
+bindForm('#auth-form',async form=>{
+  $('#auth-error').textContent='';
+  try {
+    const data=await signIn(api,signup,Object.fromEntries(new FormData(form)));
+    csrf=data.csrf;user=data.user;form.reset();await start();
+  } catch(e){$('#auth-error').textContent=e.message;}
+});
 async function start(){
  $('#auth').hidden=true;$('#app').hidden=false;$('#user-name').textContent=user.name;$('#user-role').textContent=user.role;$('#user-avatar').textContent=user.name.slice(0,2).toUpperCase();$('#room-action').textContent=teacher()?'＋ Create classroom':'＋ Join classroom';document.querySelectorAll('.teacher-only').forEach(e=>e.hidden=!teacher());$('#date-label').textContent=new Date().toLocaleDateString([],{weekday:'long',month:'long',day:'numeric'}).toUpperCase();resetInbox();await loadRooms();await pollAlerts();
 }
 async function loadRooms(selected){rooms=await api('/rooms');$('#room-select').innerHTML=rooms.map(r=>`<option value="${r.id}">${esc(r.name)}</option>`).join('')||'<option>No classrooms yet</option>';if(rooms.length){await selectRoom(selected||rooms[0].id);}else{room=null;$('#welcome').hidden=false;$('#dashboard').hidden=true;$('#invite').hidden=true;$('#unlock').hidden=true;}}
+async function openRoomKey(selected, raw) {
+  const imported=await importKey(raw);
+  const check=await decrypt(imported,selected.key_check,'tuition:key-check');
+  if(check!=='tuition-room-key-v1') throw new Error('Incorrect classroom backup.');
+  if(teacher() && !selected.envelope) {
+    const envelope=await seal(raw);
+    const result=await api('/rooms/'+selected.id+'/upgrade','POST',{envelope});
+    Object.assign(selected,{envelope,passkey:result.passkey});
+  }
+  if(room!==selected) return;
+  key=imported;
+  rawKey=raw;
+  if(selected.envelope) sessionStorage.removeItem('room-key:'+selected.id);
+}
+
 async function selectRoom(id){
- if (!await canLeaveBoard()) { $('#room-select').value = room.id; return; }
- closeBoard();closePDF();docRequest++;revision++;room=rooms.find(r=>r.id===Number(id));threadId=null;state=null;key=null;rawKey=sessionStorage.getItem(`room-key:${room.id}`);if(rawKey){try{key=await importKey(rawKey);await decrypt(key,room.key_check,'tuition:key-check');}catch{key=null;rawKey=null;sessionStorage.removeItem(`room-key:${room.id}`);}}
- $('#room-select').value=room.id;$('#room-title').textContent=room.name;$('#breadcrumb').textContent=room.name;$('#room-subtitle').textContent=teacher()?'A little guidance. A world of possibility.':'Your next little breakthrough starts here.';$('#welcome').hidden=true;$('#dashboard').hidden=false;$('#invite').hidden=false;$('#unlock').hidden=!!key;openBoard(api,room.id,key,teacher());await refresh(true);if(!key)unlockModal();
+  if (!await canLeaveBoard()) { $('#room-select').value = room.id; return; }
+  closeBoard();closePDF();docRequest++;
+  const rev=++revision;
+  room=rooms.find(r=>r.id===Number(id));
+  threadId=null;state=null;key=null;rawKey=null;
+  const selected=room;
+  try {
+    const raw=room.envelope ? await unseal(room.envelope) : sessionStorage.getItem('room-key:'+room.id);
+    if(raw) await openRoomKey(selected,raw);
+  } catch { toast('Unable to open this classroom. Check your sign-in or saved invitation.'); }
+  if(rev!==revision) return;
+  $('#room-select').value=room.id;$('#room-title').textContent=room.name;
+  $('#breadcrumb').textContent=room.name;
+  $('#room-subtitle').textContent=teacher()?'A little guidance. A world of possibility.':'Your next little breakthrough starts here.';
+  $('#welcome').hidden=true;$('#dashboard').hidden=false;
+  $('#invite').hidden=!teacher();$('#unlock').hidden=!!key;
+  openBoard(api,room.id,key,teacher());
+  await refresh(true);
+  if(!key && rev===revision) unlockModal();
 }
 on('#room-select','change',e=>selectRoom(e.target.value));
-function roomModal(){if(teacher()){
- modal('Create a classroom',`<p class="muted">Give your learning space a name. A private classroom key will be created in this browser.</p><form id="room-form"><label>Classroom name<input name="name" required maxlength="100" placeholder="e.g. Mathematics · Year 10"></label><div class="notice">Save the key after creating your classroom. It cannot be recovered by the server.</div><button class="primary" type="submit">Create classroom →</button></form>`);
- bindForm('#room-form',async form=>{const raw=newKey(),k=await importKey(raw);const result=await api('/rooms','POST',{name:form.elements.name.value,key_check:await encrypt(k,'tuition-room-key-v1','tuition:key-check')});sessionStorage.setItem(`room-key:${result.id}`,raw);close();await loadRooms(result.id);inviteModal();});
- }else{
- modal('Join your classroom',`<p class="muted">Ask your teacher for the classroom code and private key.</p><form id="join-form"><label>Classroom code<input name="code" required maxlength="20" placeholder="10-character code"></label><label>Private classroom key<input name="key" required autocomplete="off" spellcheck="false" placeholder="Paste the key shared by your teacher"></label><button class="primary" type="submit">Join classroom →</button></form>`);
- bindForm('#join-form',async form=>{const raw=form.elements.key.value.trim();await importKey(raw);const result=await api('/join','POST',{code:form.elements.code.value.trim()});const joined=(await api('/rooms')).find(r=>r.id===result.id);try{await decrypt(await importKey(raw),joined.key_check,'tuition:key-check');}catch{throw new Error('Incorrect classroom key. Ask your teacher for the complete key.');}sessionStorage.setItem(`room-key:${result.id}`,raw);close();await loadRooms(result.id);});
- }}
+
+function roomModal(){
+  if(!teacher()) return joinModal();
+  modal('Create a classroom',`<p class="muted">You’ll get one four-digit passkey to share with your students.</p>
+    <form id="room-form"><label>Classroom name<input name="name" required maxlength="100" placeholder="e.g. Mathematics · Year 10"></label>
+    <button class="primary" type="submit">Create classroom →</button></form>`);
+  bindForm('#room-form',async form=>{
+    const raw=newKey(),k=await importKey(raw);
+    const result=await api('/rooms','POST',{name:form.elements.name.value,envelope:await seal(raw),
+      key_check:await encrypt(k,'tuition-room-key-v1','tuition:key-check')});
+    close();await loadRooms(result.id);await inviteModal();
+  });
+}
 on('#room-action','click',roomModal);on('#welcome-action','click',roomModal);
-function unlockModal(){modal('Unlock your classroom',`<p class="muted">Enter the saved classroom key to read chats, documents, and submissions. Keys stay in this browser tab until you sign out or close it.</p><form id="unlock-form"><label>Private classroom key<input name="key" required autocomplete="off" spellcheck="false"></label><button class="primary" type="submit">Unlock classroom</button></form><p class="notice">Lost your key? Ask another classroom member for their saved copy. The server cannot recover it.</p>`);bindForm('#unlock-form',async form=>{const raw=form.elements.key.value.trim();const k=await importKey(raw);try{await decrypt(k,room.key_check,'tuition:key-check');}catch{throw new Error('That key does not match this classroom.');}key=k;rawKey=raw;sessionStorage.setItem(`room-key:${room.id}`,raw);$('#unlock').hidden=true;close();openBoard(api,room.id,key,teacher());await refresh(true);});}
+
+function joinModal(){
+  modal('Join your classroom',`<form id="join-form">
+    <label>Classroom passkey<input class="passkey" name="passkey" type="text" inputmode="numeric" pattern="[0-9]{4}"
+      minlength="4" maxlength="4" autocomplete="off" required placeholder="0000" title="Enter four digits"></label>
+    <p class="muted">Enter the four digits from your teacher. Once they approve you, this class opens automatically.</p>
+    <p class="error" role="alert"></p><button class="primary" type="submit">Join classroom →</button></form>`);
+  bindForm('#join-form',async form=>{
+    try {
+      const result=await api('/join','POST',{passkey:form.elements.passkey.value});
+      if(result.room){close();await loadRooms(result.room);return;}
+      modal('Waiting for your teacher',`<div id="pending-access" data-request="${result.request_id}">
+        <p>Your request was sent. This classroom will open here when your teacher approves you.</p>
+        <p class="muted">You can also close this window and sign in later.</p></div>`);
+    } catch(e) {form.querySelector('.error').textContent=e.message;}
+  });
+}
+
+function unlockModal(){
+  if(room.envelope) {
+    modal('Classroom access','<p>Sign out and sign in again to restore your classroom access.</p>');
+    return;
+  }
+  if(!teacher()) return joinModal();
+  modal('Upgrade your existing classroom',`<p>Import the original invitation once to preserve your encrypted lessons. After that, students only need a four-digit passkey.</p>
+    <form id="upgrade-form"><label>Saved invitation (.txt)<input type="file" accept=".txt,text/plain" name="backup"></label>
+    <details><summary>Only have the original private key?</summary><label>Paste the saved key<input name="legacy" type="password" autocomplete="off"></label></details>
+    <p class="error" role="alert"></p><button type="submit" class="primary">Enable four-digit access</button></form>`);
+  bindForm('#upgrade-form',async form=>{
+    const backup=form.elements.backup.files[0];
+    let raw=form.elements.legacy.value.trim();
+    if(backup && backup.size<=8192) raw=(await backup.text()).match(/^Private key:\s*(\S+)/m)?.[1];
+    try {
+      await openRoomKey(room,raw);
+      $('#unlock').hidden=true;openBoard(api,room.id,key,true);
+      await refresh(true);await inviteModal();
+    } catch(e){form.querySelector('.error').textContent=e.status?e.message:'Choose the original invitation for this classroom or paste its saved key.';}
+  });
+}
 on('#unlock','click',unlockModal);
-function inviteModal(){modal('Your classroom invitation',`<p>Share these details privately with trusted students. Anyone with this code can join; the key unlocks all classroom conversations and shared files.</p><label>Classroom code</label><div class="key-box">${esc(room.code)}</div><label>Private classroom key</label><div class="key-box">${key?esc(rawKey):'Unlock this classroom to view the key.'}</div><div class="notice">Save the key somewhere safe. Closing this tab or signing out removes its local copy. There is no server-side key recovery.</div>${key?'<button id="save-key" class="primary">Save invitation as text</button>':''}`);if(key)on('#save-key','click',()=>downloadBlob(new Blob([`${room.name}\nClassroom code: ${room.code}\nPrivate key: ${rawKey}\nKeep this file private.`],{type:'text/plain'}),'classroom-invitation.txt'));}
+
+async function inviteModal(){
+  if(!teacher()) return;
+  if(!key) return unlockModal();
+  modal('Invite students',`<label>Classroom passkey</label><div class="key-box passkey">${esc(room.passkey)}</div>
+    <p class="muted">Share these four digits privately. Approve only students you recognize. Names and email addresses are self-reported.</p>
+    <h3>Join requests</h3><div id="join-requests">Checking requests…</div><p class="error" id="admit-error" role="alert"></p>`);
+  await showRequests();
+}
 on('#invite','click',inviteModal);
+
+async function showRequests(){
+  const box=$('#join-requests'), id=room.id;
+  if(!box || box.dataset.busy) return;
+  const rows=await api('/rooms/'+id+'/requests');
+  if(!box.isConnected || box.dataset.busy || room.id!==id) return;
+  const sig=JSON.stringify(rows.map(r=>r.id));
+  if(box.dataset.signature===sig) return;
+  box.dataset.signature=sig;
+  box.innerHTML=rows.map(r=>`<div class="list-item"><div class="item-info"><b>${esc(r.name)}</b><small>${esc(r.email)}</small></div>
+    <button class="secondary" data-decline="${r.id}">Decline</button>
+    <button class="primary" data-approve="${r.id}">Approve</button></div>`).join('') || '<p class="muted">No requests waiting.</p>';
+  box.onclick=async event=>{
+    const b=event.target.closest('button');
+    if(!b || box.dataset.busy) return;
+    const person=rows.find(r=>r.id===Number(b.dataset.approve||b.dataset.decline));
+    if(!person || room.id!==id) return;
+    box.dataset.busy='1';b.disabled=true;
+    try {
+      const decision=b.dataset.decline ? {decline:true} :
+        {public_key:person.public_key,envelope:await seal(rawKey,person.public_key)};
+      await api('/rooms/'+id+'/requests/'+person.id,'POST',decision);
+      b.closest('.list-item').remove();
+      if(!box.children.length) box.textContent='No requests waiting.';
+      await Promise.all([pollAlerts(),refresh(true)]);
+    } catch(e){if(box.isConnected) $('#admit-error').textContent=e.message;}
+    finally {delete box.dataset.busy;b.disabled=false;}
+  };
+}
+
+let checkingAccess=false;
+setInterval(async()=>{
+  if(checkingAccess || !user || document.hidden || !$('#modal').open) return;
+  checkingAccess=true;
+  try {
+    if($('#join-requests')) await showRequests();
+    const pending=$('#pending-access');
+    if(!pending) return;
+    const result=await api('/access/'+pending.dataset.request);
+    if(!pending.isConnected || !$('#modal').open) return;
+    if(result.room) {close();await loadRooms(result.room);}
+    else if(result.status==='declined') modal('Request declined','<p>Check with your teacher before trying again.</p>');
+  } catch(e) {toast(e.message);}
+  finally {checkingAccess=false;}
+},3000);
 on('#logout','click',async()=>{if(!await canLeaveBoard())return;await api('/logout','POST',{});closeBoard();sessionStorage.clear();location.reload();});
 on('#close-modal','click',close);
-on('#privacy','click',()=>modal('Privacy, clearly explained',`<p><b>End-to-end encrypted:</b> whiteboard notes, chat messages, document names and contents, and student submission text/files. Your browser uses AES-256-GCM through Web Crypto. The server stores ciphertext, not the classroom key.</p><p><b>Classroom key:</b> shared with all trusted members. This is classroom-level encryption, not individual recipient encryption. Access controls restrict submissions to their student and teacher. Share the key privately and save a backup. There is no key recovery or automatic rotation.</p><p><b>Not end-to-end encrypted:</b> account and member names, classroom names, thread titles, assignments, tests, scores, timestamps, and membership. HTTPS protects these in transit.</p><p><b>Summaries:</b> basic summaries run locally. Optional AI summaries send up to 30,000 characters of decrypted text through this server to Google Gemini only when you select the consent checkbox. Summaries are not saved on the server.</p><p>No camera, microphone, location, notifications, or clipboard permissions are requested. File selection uses the normal upload picker. No software can guarantee absolute security; this app has not received an independent security audit.</p>`));
+on('#privacy','click',()=>modal('Privacy, clearly explained',`<p><b>End-to-end encrypted:</b> whiteboard notes, chat messages, document names and contents, and student submission text/files. Your browser uses AES-256-GCM through Web Crypto. The server stores ciphertext, not the classroom key.</p><p><b>Classroom key:</b> shared with all trusted members. This is classroom-level encryption, not individual recipient encryption. Access controls restrict submissions to their student and teacher. The four-digit passkey lets students request access. Your teacher approves new members. Your account password protects your encrypted keys. Keep it safe because we cannot recover it.</p><p><b>Not end-to-end encrypted:</b> account and member names, classroom names, thread titles, assignments, tests, scores, timestamps, and membership. HTTPS protects these in transit.</p><p><b>Summaries:</b> basic summaries run locally. Optional AI summaries send up to 30,000 characters of decrypted text through this server to Google Gemini only when you select the consent checkbox. Summaries are not saved on the server.</p><p>No camera, microphone, location, notifications, or clipboard permissions are requested. File selection uses the normal upload picker. No software can guarantee absolute security; this app has not received an independent security audit.</p>`));
 document.querySelectorAll('.expand').forEach(button=>button.addEventListener('click',()=>{const panel=document.getElementById(button.dataset.panel);const expanded=panel.classList.toggle('expanded');button.textContent=expanded?'×':'⤢';button.setAttribute('aria-label',expanded?'Restore panel':'Expand panel');}));
 document.addEventListener('keydown',e=>{if(e.key==='Escape' && !$('dialog[open]'))document.querySelectorAll('.panel.expanded').forEach(p=>{p.classList.remove('expanded');p.querySelector('.expand').textContent='⤢';});});
 on('#overview','click',()=>window.scrollTo({top:0,behavior:'smooth'}));
@@ -325,7 +460,7 @@ function quizModal(id){const quiz=state.quizzes.find(q=>q.id===id);if(teacher())
 }
 const inbox = $('#inbox');
 let listing, completed = false, alerts = [], lastAlert, alertRequest = 0;
-const kindName = {chat:'Chat',task:'Assignment',quiz:'Test'};
+const kindName = {chat:'Chat',task:'Assignment',quiz:'Test',access:'Join request'};
 function resetInbox() {
   inbox.close();
   alerts=[];
@@ -423,6 +558,7 @@ on('#inbox-content','click',async e=>{
     await selectRoom(notice.room);
     if(room.id!==notice.room) return;
   }
+  if(kind==='access') return inviteModal();
   if(kind==='chat') threadId=id;
   await refresh(true);
   if(kind==='chat') {
@@ -438,6 +574,10 @@ on('#inbox-content','click',async e=>{
 });
 setInterval(()=>pollAlerts().catch(()=>{}),6000);
 document.addEventListener('visibilitychange',()=>pollAlerts().catch(()=>{}));
-async function init(){const data=await api('/session');csrf=data.csrf;user=data.user;aiAvailable=data.ai_available;if(user)await start();}
+async function init(){
+  const data=await api('/session');csrf=data.csrf;aiAvailable=data.ai_available;
+  if(data.user && await restoreIdentity(data.user.id)){user=data.user;await start();}
+  else if(data.user) $('#auth-description').textContent='Sign in again to open your encrypted classrooms.';
+}
 init().catch(e=>toast(e.message));
 setInterval(async()=>{if(!user||!room||document.hidden||polling||$('#modal').open)return;polling=true;try{await refresh();$('#connection').textContent='● Connected';}catch{$('#connection').textContent='○ Reconnecting…';}finally{polling=false;}},6000);

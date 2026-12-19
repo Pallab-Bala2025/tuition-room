@@ -50,6 +50,41 @@ class Member(db.Model):
     user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False)
     __table_args__ = (db.UniqueConstraint('room_id', 'user_id'),)
 
+class AccountKeys(db.Model):
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), primary_key=True)
+    public_key = db.Column(db.Text, nullable=False)
+    private_cipher = db.Column(db.JSON, nullable=False)
+
+class RoomAccess(db.Model):
+    # A request with no envelope confers no membership or read privileges.
+    id = db.Column(db.Integer, primary_key=True)
+    room_id = db.Column(db.Integer, db.ForeignKey('room.id'), nullable=False)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False)
+    envelope = db.Column(db.Text)
+    __table_args__ = (db.UniqueConstraint('room_id', 'user_id'),)
+
+def encoded(data, field, size):
+    value = text_field(data, field, 1024)
+    try:
+        if len(base64.b64decode(value, validate=True)) == size:
+            return value
+    except ValueError:
+        pass
+    abort(400, 'Invalid account encryption data.')
+
+def register_keys(user, data):
+    keys = AccountKeys(user_id=user.id, public_key=encoded(data, 'public_key', 422),
+                       private_cipher=encrypted(data.get('private_cipher'), 4096))
+    db.session.add(keys)
+    return keys
+
+def new_passkey():
+    for _ in range(64):
+        pin = f'{secrets.randbelow(10000):04d}'
+        if not Room.query.filter_by(code=pin).first():
+            return pin
+    abort(503, 'No classroom passkey available. Please try again later.')
+
 class Notification(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     recipient = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False, index=True)
@@ -199,7 +234,7 @@ def create_app(config=None):
     def csrf():
         # A polling tab can outlive its login, or another tab may sign in as a
         # different user. Do not hand that tab a different classroom session.
-        if request.method == 'GET' and request.endpoint in ('state', 'board_state', 'notifications'):
+        if request.method == 'GET' and request.endpoint != 'bootstrap':
             supplied = request.headers.get('X-CSRF-Token')
             if supplied and not secrets.compare_digest(supplied, session.get('csrf', '')):
                 abort(403, 'Session changed. Refresh the page to sign in again.')
@@ -261,6 +296,8 @@ def create_app(config=None):
             abort(409, 'Unable to register this email. Try signing in.')
         user = User(name=name, email=email, password=generate_password_hash(password), role=role)
         db.session.add(user)
+        db.session.flush()
+        register_keys(user, data)
         db.session.commit()
         session.clear()
         session.update(uid=user.id, csrf=secrets.token_hex(32))
@@ -274,15 +311,24 @@ def create_app(config=None):
         email = text_field(data, 'email', 254).lower()
         password = text_field(data, 'password', 128)
         user = User.query.filter_by(email=email).first()
+        keys = db.session.get(AccountKeys, user.id) if user else None
         # Always perform password verification, including unknown accounts.
         candidate = user.password if user else app.config['DUMMY_PASSWORD']
         valid = check_password_hash(candidate, password)
+        if user and not keys and not data.get('upgrade'):
+            return jsonify(error='Sign in to upgrade this account.', legacy=True), 401
         if not user or not valid:
             abort(401, 'Email or password is incorrect.')
+        if not keys:
+            # Upgrade the previous password verifier and save the encrypted identity atomically.
+            user.password = generate_password_hash(encoded(data, 'upgrade', 32))
+            keys = register_keys(user, data)
+            db.session.commit()
         session.clear()
         session.update(uid=user.id, csrf=secrets.token_hex(32))
         session.permanent = True
-        return jsonify(user=public_user(user), csrf=session['csrf'])
+        return jsonify(user=public_user(user), csrf=session['csrf'],
+                       public_key=keys.public_key, private_cipher=keys.private_cipher)
 
     app.config['DUMMY_PASSWORD'] = generate_password_hash(secrets.token_hex(24))
 
@@ -294,8 +340,13 @@ def create_app(config=None):
     @app.get('/api/rooms')
     @login_required
     def rooms():
-        result = db.session.query(Room).join(Member, Member.room_id == Room.id).filter(Member.user_id == me().id).all()
-        return jsonify([dict(id=r.id, name=r.name, code=r.code, key_check=r.key_check) for r in result])
+        uid = me().id
+        result = db.session.query(Room, RoomAccess.envelope).join(Member, Member.room_id == Room.id).filter(
+            Member.user_id == uid).outerjoin(RoomAccess, (RoomAccess.room_id == Room.id) &
+                                            (RoomAccess.user_id == uid)).order_by(Room.id)
+        return jsonify([dict(id=r.id, name=r.name, key_check=r.key_check, envelope=wrap,
+                             passkey=r.code if uid == r.teacher_id and len(r.code) == 4 else None)
+                        for r, wrap in result])
 
     @app.post('/api/rooms')
     @login_required
@@ -304,28 +355,90 @@ def create_app(config=None):
         if me().role != 'teacher':
             abort(403, 'Only teachers can create classrooms.')
         data = request.get_json()
-        room = Room(name=text_field(data, 'name', 100), code=secrets.token_hex(5).upper(),
+        if not db.session.get(AccountKeys, me().id):
+            abort(400, 'Refresh and sign in again to enable passkeys.')
+        room = Room(name=text_field(data, 'name', 100), code=new_passkey(),
                     teacher_id=me().id, key_check=encrypted(data.get('key_check'), 200))
         db.session.add(room)
         db.session.flush()
         db.session.add(Member(room_id=room.id, user_id=me().id))
+        db.session.add(RoomAccess(room_id=room.id, user_id=me().id, envelope=encoded(data, 'envelope', 384)))
         db.session.add(Thread(room_id=room.id, title='General discussion'))
         db.session.commit()
-        return jsonify(id=room.id, code=room.code)
+        return jsonify(id=room.id, passkey=room.code)
+
+    @app.post('/api/rooms/<int:room_id>/upgrade')
+    @login_required
+    def upgrade_room(room_id):
+        room = room_access(room_id, teacher=True)
+        if len(room.code) == 4:
+            abort(409, 'Already upgraded. Refresh the classroom.')
+        if not db.session.get(AccountKeys, me().id):
+            abort(400, 'Sign in again to enable passkeys.')
+        room.code = new_passkey()
+        db.session.add(RoomAccess(room_id=room_id, user_id=me().id,
+                                  envelope=encoded(request.get_json(), 'envelope', 384)))
+        db.session.commit()
+        return jsonify(passkey=room.code)
 
     @app.post('/api/join')
     @login_required
-    @limiter.limit('10 per minute')
+    @limiter.limit('5 per minute;20 per hour')
+    @limiter.limit('40 per hour', key_func=get_remote_address)
     def join():
         if me().role != 'student':
             abort(403, 'Student accounts can join a teacher’s classroom.')
-        room = Room.query.filter_by(code=text_field(request.get_json(), 'code', 20).upper()).first()
+        pin = request.get_json().get('passkey')
+        if not isinstance(pin, str) or not re.fullmatch(r'[0-9]{4}', pin):
+            abort(400, 'Enter exactly four digits.')
+        if not db.session.get(AccountKeys, me().id):
+            abort(400, 'Sign in again to enable passkeys.')
+        room = Room.query.filter_by(code=pin).first()
         if not room:
-            abort(404, 'Classroom code not found.')
-        if not Member.query.filter_by(room_id=room.id, user_id=me().id).first():
-            db.session.add(Member(room_id=room.id, user_id=me().id))
+            abort(404, 'Check the four digits with your teacher.')
+        entry = RoomAccess.query.filter_by(room_id=room.id, user_id=me().id).first()
+        if not entry:
+            entry = RoomAccess(room_id=room.id, user_id=me().id)
+            db.session.add(entry)
+            db.session.flush()
+            notify(room.id, 'access', entry.id, 'asked to join your classroom', teacher_only=True)
             db.session.commit()
-        return jsonify(id=room.id)
+        return jsonify(request_id=entry.id, room=room.id if entry.envelope else None)
+
+    @app.get('/api/access/<int:entry_id>')
+    @login_required
+    def access_status(entry_id):
+        entry = RoomAccess.query.filter_by(id=entry_id, user_id=me().id).first()
+        return jsonify(status='declined' if not entry else 'approved' if entry.envelope else 'pending',
+                       room=entry.room_id if entry and entry.envelope else None)
+
+    @app.get('/api/rooms/<int:room_id>/requests')
+    @login_required
+    def requests_for_room(room_id):
+        room_access(room_id, teacher=True)
+        rows = db.session.query(RoomAccess, User, AccountKeys).join(
+            User, User.id == RoomAccess.user_id).join(AccountKeys, AccountKeys.user_id == User.id).filter(
+            RoomAccess.room_id == room_id, RoomAccess.envelope.is_(None)).order_by(RoomAccess.id)
+        return jsonify([dict(id=e.id, name=u.name, email=u.email, public_key=k.public_key) for e, u, k in rows])
+
+    @app.post('/api/rooms/<int:room_id>/requests/<int:entry_id>')
+    @login_required
+    def decide_request(room_id, entry_id):
+        room_access(room_id, teacher=True)
+        entry = RoomAccess.query.filter_by(room_id=room_id, id=entry_id, envelope=None).with_for_update().first_or_404()
+        data = request.get_json()
+        if data.get('decline') is True:
+            db.session.delete(entry)
+        else:
+            keys = db.session.get(AccountKeys, entry.user_id)
+            if data.get('public_key') != keys.public_key:
+                abort(409, 'This request has changed. Open the invitation again.')
+            entry.envelope = encoded(data, 'envelope', 384)
+            if not Member.query.filter_by(room_id=room_id, user_id=entry.user_id).first():
+                db.session.add(Member(room_id=room_id, user_id=entry.user_id))
+        remove_alerts(room_id, 'access', entry_id)
+        db.session.commit()
+        return jsonify(ok=True)
 
     @app.get('/api/rooms/<int:room_id>/state')
     @login_required

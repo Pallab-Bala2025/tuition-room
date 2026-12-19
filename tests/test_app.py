@@ -5,6 +5,14 @@ from app import create_app, db, Message, Document, Submission
 def cipher(text='Encrypted fixture content'):
     return {'iv': base64.b64encode(b'0'*12).decode(), 'data': base64.b64encode((text+' '*16).encode()).decode()}
 
+PUBLIC = base64.b64encode(b'p'*422).decode()
+WRAP = base64.b64encode(b'w'*384).decode()
+
+def admit(teacher,student,room):
+    req=student.call('/join',{'passkey':room['passkey']}).json['request_id']
+    response=teacher.call(f"/rooms/{room['id']}/requests/{req}",{'public_key':PUBLIC,'envelope':WRAP})
+    assert response.status_code==200
+
 @pytest.fixture
 def app(tmp_path):
     return create_app({'TESTING': True, 'SECRET_KEY': 'test-secret', 'SQLALCHEMY_DATABASE_URI': 'sqlite:///'+str(tmp_path/'test.sqlite'), 'RATELIMIT_ENABLED': False})
@@ -13,7 +21,8 @@ class Client:
     def __init__(self, app, role, name):
         self.client=app.test_client()
         self.csrf=self.client.get('/api/session').json['csrf']
-        result=self.call('/signup', {'name':name, 'email':name+'@example.com', 'password':'safe-password-123', 'role':role})
+        result=self.call('/signup', {'name':name, 'email':name+'@example.com', 'password':'safe-password-123', 'role':role,
+                                     'public_key':PUBLIC, 'private_cipher':cipher()})
         assert result.status_code==200
         self.csrf=result.json['csrf']
     def call(self,path,body=None,method='POST'):
@@ -26,8 +35,8 @@ def classroom(app):
     teacher=Client(app,'teacher','teacher')
     student=Client(app,'student','student')
     outsider=Client(app,'teacher','outsider')
-    room=teacher.call('/rooms',{'name':'Mathematics','key_check':cipher()}).json
-    assert student.call('/join',{'code':room['code']}).status_code==200
+    room=teacher.call('/rooms',{'name':'Mathematics','key_check':cipher(),'envelope':WRAP}).json
+    admit(teacher,student,room)
     return teacher,student,outsider,room['id']
 
 def test_membership_roles_and_csrf(classroom):
@@ -40,6 +49,63 @@ def test_membership_roles_and_csrf(classroom):
     assert student.call('/rooms',{'name':'No','key_check':cipher()}).status_code==403
     assert teacher.call(f'/rooms/{r}/tasks',task).status_code==200
     assert teacher.get(f'/rooms/{r}/state').headers['Cache-Control']=='no-store'
+
+def test_four_digits_and_approval(app,monkeypatch):
+    teacher=Client(app,'teacher','teacher')
+    stranger=Client(app,'teacher','stranger')
+    student=Client(app,'student','student')
+    monkeypatch.setattr('app.secrets.randbelow',lambda _: 7)
+    room=teacher.call('/rooms',{'name':'Class','key_check':cipher(),'envelope':WRAP}).json
+    rid=room['id']
+    assert room['passkey']=='0007' and 'code' not in room
+    for pin in ['007', '00007', 'Abcd', 7, '１２３４', '0007 ', None]:
+        assert student.call('/join',{'passkey':pin}).status_code==400
+    assert student.call('/join',{'code':'0007'}).status_code==400
+    assert student.call('/join',{'passkey':'9999'}).status_code==404
+    body={'passkey':'0007'}
+    req=student.call('/join',body).json
+    assert not req['room'] and req==student.call('/join',body).json
+    assert student.get('/rooms').json==[]
+    assert student.get(f'/rooms/{rid}/state').status_code==403
+    path=f"/rooms/{rid}/requests"
+    assert student.get(path).status_code==stranger.get(path).status_code==403
+    assert len(teacher.get(path).json)==1
+    assert teacher.get('/notifications').json['items'][0]['kind']=='access'
+    decision=path+'/'+str(req['request_id'])
+    assert stranger.call(decision,{'decline':True}).status_code==403
+    assert teacher.call(decision,{'public_key':'other','envelope':WRAP}).status_code==409
+    assert teacher.call(decision,{'decline':True}).status_code==200
+    assert student.get('/access/'+str(req['request_id'])).json['status']=='declined'
+    assert student.get('/rooms').json==[]
+    admit(teacher,student,room)
+    assert student.call('/join',body).json['room']==rid
+    assert student.get('/rooms').json[0]['passkey'] is None
+    assert teacher.get(path).json==[]
+    assert teacher.get('/notifications').json['items']==[]
+
+def test_existing_room_upgrade(app):
+    from app import Room, Member, Thread
+    teacher=Client(app,'teacher','teacher')
+    stranger=Client(app,'teacher','stranger')
+    student=Client(app,'student','student')
+    with app.app_context():
+        room=Room(name='Legacy',teacher_id=1,code='ABCD123456',key_check=cipher())
+        db.session.add(room)
+        db.session.flush()
+        rid=room.id
+        db.session.add(Member(room_id=rid,user_id=1))
+        db.session.add(Thread(room_id=rid,title='General discussion'))
+        db.session.commit()
+    path=f'/rooms/{rid}/upgrade'
+    assert student.call('/join',{'code':'ABCD123456'}).status_code==400
+    assert stranger.call(path,{'envelope':WRAP}).status_code==403
+    assert teacher.call(path,{'envelope':'bad'}).status_code==400
+    assert teacher.get('/rooms').json[0]['passkey'] is None
+    assert teacher.call(path,{'envelope':WRAP}).status_code==200
+    assert teacher.call(path,{'envelope':WRAP}).status_code==409
+    room=teacher.get('/rooms').json[0]
+    assert room['key_check']==cipher() and len(room['passkey'])==4
+    admit(teacher,student,room)
 
 def test_saved_chat_threads_pagination_and_documents(app,classroom):
     teacher,student,outsider,r=classroom
@@ -74,7 +140,7 @@ def test_task_submission_privacy_and_editing(classroom):
     assert teacher.call(f'/tasks/{tid}/submit',cipher()).status_code==403
     peer=Client(teacher.client.application,'student','peer')
     room=teacher.get('/rooms').json[0]
-    peer.call('/join',{'code':room['code']})
+    admit(teacher,peer,room)
     saved = teacher.get(f'/rooms/{r}/state').json['tasks'][0]['submissions']
     assert len(saved)==1 and 'payload' not in saved[0]
     solution = f"/submissions/{saved[0]['id']}"

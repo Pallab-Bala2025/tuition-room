@@ -23,8 +23,8 @@ Optional: copy `.env.example` to `.env`, generate a stable secret with `python -
 ## Use the app
 
 1. Sign up as a **teacher**, then create a classroom.
-2. Save the classroom invitation. It contains a join code and a private encryption key. Share it privately with trusted students.
-3. Students sign up as **students**, join with the code, and unlock with the key. Use a separate browser profile or private window to test both roles at once.
+2. Choose **Invite students** and privately share the single four-digit passkey. A leading zero counts. A teacher can review requests here or from the notification bell. Confirm the student's identity before approving. Display names and email addresses are self-reported.
+3. Students sign up, choose **Join classroom**, and enter the four digits. The classroom opens after teacher approval. Future sign-ins restore access automatically. Use separate browser profiles for the two roles.
 4. Teachers can type directly on the **Whiteboard** or choose **Draw** to use a pen, change colors, erase or undo strokes. Students see the encrypted notes and drawing while their classroom tab is visible and unlocked. Updates usually appear in about a second. The board saves up to 10,000 characters and a sketch of up to 800 strokes or 24,000 points. **Clear drawing** preserves the typed notes. Hiding a sketch on the teacher's screen leaves it visible to students.
    Chat in the default conversation or click **New chat** to create another named classroom conversation. All threads and messages remain saved. Use **Load older messages** to read older history.
 5. Upload PDF, DOCX, TXT, or Markdown documents. Files and their names are encrypted before upload and stored in the database. PDFs open beside the library or below it on mobile. Use **Full view** for a larger page, **Restore** or Escape to return, and **Summary & file** for summaries or downloads. Assignment and solution PDFs also have a **View PDF** option.
@@ -60,7 +60,7 @@ Alternatively create a **Web Service** manually with:
 | `SECRET_KEY` | A random secret of at least 32 characters |
 | `DATABASE_URL` | Your PostgreSQL connection string with SSL enabled |
 
-All uploaded ciphertext is kept in PostgreSQL, not the web service filesystem. Restarts and redeploys preserve data as long as the database is retained. Back up PostgreSQL regularly using your provider's tools or `pg_dump`; test restoration. Keep classroom keys separately from database backups.
+All uploaded ciphertext is kept in PostgreSQL, not the web service filesystem. Restarts and redeploys preserve data as long as the database is retained. Back up PostgreSQL regularly using your provider's tools or `pg_dump`; test restoration. Keep any original invitation backups private.
 
 [Render free services](https://render.com/docs/free) sleep after 15 minutes without inbound activity, and waking can take about a minute. Free Render PostgreSQL databases expire after 30 days, which is why an external database is recommended. Free hosting is suitable for a small pilot/hobby classroom, not an uptime guarantee. Provider quotas and terms can change. Nothing has been published to a hosting account by this project setup.
 
@@ -93,7 +93,9 @@ No software can be guaranteed unhackable. This is a working small-classroom appl
 | Passwords | Werkzeug scrypt password hashing |
 | Optional AI summary text | Decrypted and shared with application server and Gemini with explicit consent |
 
-Encryption uses the browser's established Web Crypto API. Random keys and a fresh random 96-bit IV are generated with `crypto.getRandomValues`; context strings bind content to its classroom and purpose. Keys remain in memory and **sessionStorage** for the browser tab, never in server requests or URLs. They are cleared on sign-out. Save your key before closing the tab. The server cannot recover a lost key.
+The four-digit passkey identifies a join request. The server limits attempts and requires teacher approval before admitting new students. There are at most 10,000 active classroom passkeys. The server knows them. Each classroom still uses a separate, random 256-bit AES-GCM key. The browser encrypts that key for each approved account using Web Crypto RSA-OAEP with SHA-256. The database stores the wrapped keys, public keys and encrypted account private keys. Sign-in uses PBKDF2-SHA-256 with 600,000 iterations and an email-based salt to derive separate login and vault secrets. The server hashes the login credential. Unlocked private keys are kept in the browser tab's session storage and cleared on sign-out. A lost password can prevent access to saved data. There is no password recovery.
+
+**Existing classrooms** — Sign in with the original password. On the first upgrade, the previous password is verified and the account is converted. A teacher with the old classroom still unlocked in that tab upgrades automatically. Otherwise import the original invitation text file once or paste its private key. Keep this file until you have verified access after signing back in. The invitation is read locally. The previous code is retired. Students can request access using the new four digits. Old encrypted material cannot be recovered without the original key. Existing memberships are preserved.
 
 This is **shared classroom-key encryption**, not separate per-recipient encryption. Any trusted member who has both the key and ciphertext can decrypt it. Server access controls hide submissions from other students, but the shared key is not cryptographic isolation between students. There is no automatic key rotation, member revocation, forward secrecy, or verified sender signature. A compromised browser, malicious extension, compromised application delivery, or a member sharing the key can compromise confidentiality. Use a new classroom/key if an invitation is exposed.
 

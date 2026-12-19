@@ -41,16 +41,23 @@ with tempfile.TemporaryDirectory(prefix='tuition-test-') as tmp:
             t.locator('#welcome-action').click()
             t.locator('#room-form input').fill('Mathematics · Year 10')
             t.locator('#room-form button').click()
-            expect(t.locator('#modal-title')).to_have_text('Your classroom invitation')
-            code=t.locator('.key-box').nth(0).inner_text()
-            key=t.locator('.key-box').nth(1).inner_text()
-            t.locator('#close-modal').click()
+            expect(t.locator('#modal-title')).to_have_text('Invite students')
+            expect(t.locator('.key-box')).to_have_count(1)
+            code=t.locator('.key-box').inner_text()
+            assert code.isdigit() and len(code)==4
             signup(s,'Student','student')
             s.locator('#welcome-action').click()
-            s.locator('#join-form input[name=code]').fill(code)
-            s.locator('#join-form input[name=key]').fill(key)
+            expect(s.locator('#join-form input')).to_have_count(1)
+            s.locator('#join-form input[name=passkey]').fill(code)
             s.locator('#join-form button').click()
-            expect(s.locator('#dashboard')).to_be_visible()
+            expect(s.locator('#pending-access')).to_be_visible()
+            expect(s.locator('#dashboard')).to_be_hidden()
+            expect(t.locator('#join-requests')).to_contain_text('student@example.com',timeout=10000)
+            t.locator('[data-approve]').click()
+            expect(t.locator('[data-approve]')).to_have_count(0)
+            t.locator('#close-modal').click()
+            expect(s.locator('#dashboard')).to_be_visible(timeout=12000)
+            expect(s.locator('#invite')).to_be_hidden()
             expect(s.locator('#add-task')).to_be_hidden()
             expect(s.locator('#add-quiz')).to_be_hidden()
             board = t.locator('#board-text')
@@ -237,12 +244,62 @@ with tempfile.TemporaryDirectory(prefix='tuition-test-') as tmp:
             expect(s.locator('#library-reader canvas')).to_have_attribute('aria-label','practice.pdf · page 1 of 2')
             s.screenshot(path=str(output/'mobile-dashboard.png'),full_page=True)
             assert s.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            for page,name in [(t,'teacher'),(s,'student')]:
+                page.set_viewport_size({'width':1440,'height':1080})
+                page.locator('#logout').click()
+                expect(page.locator('#auth')).to_be_visible()
+                page.locator('#auth-form input[name=email]').fill(name+'@example.com')
+                page.locator('#auth-form input[name=password]').fill('test-password-12345')
+                page.locator('#auth-submit').click()
+                expect(page.locator('#documents')).to_contain_text('practice.pdf',timeout=20000)
+                expect(page.locator('#unlock')).to_be_hidden()
+                expect(page.locator('#modal')).not_to_be_visible()
             # Verify standard encryption round-trip and that plaintext was not stored.
             result=s.evaluate("""async()=>{const c=await import('/static/crypto.js');const key=await c.importKey(c.newKey());const value=await c.encrypt(key,'private content','test');return await c.decrypt(key,value,'test');}""")
             assert result=='private content'
+            # Seed an old account and encrypted message in the temporary database.
+            from app import User, Room, Member, Thread as ChatThread, Message, generate_password_hash
+            with app.app_context():
+                old=User(name='Original Teacher',email='original@example.com',role='teacher',
+                         password=generate_password_hash('test-password-12345'))
+                db.session.add(old)
+                db.session.flush()
+                original=Room(name='Old classroom',code='ABCD123456',teacher_id=old.id,key_check={})
+                db.session.add(original)
+                db.session.flush()
+                thread=ChatThread(room_id=original.id,title='General discussion')
+                db.session.add_all([thread,Member(room_id=original.id,user_id=old.id)])
+                db.session.flush()
+                fixture=t.evaluate("""async ([room,thread])=>{
+                    const c=await import('/static/crypto.js'), raw=c.newKey(), key=await c.importKey(raw);
+                    return {raw,check:await c.encrypt(key,'tuition-room-key-v1','tuition:key-check'),
+                      message:await c.encrypt(key,'Older message','tuition:'+room+':chat:'+thread)};
+                }""",[original.id,thread.id])
+                original.key_check=fixture['check']
+                db.session.add(Message(room_id=original.id,user_id=old.id,thread_id=thread.id,payload=fixture['message']))
+                db.session.commit()
+            def old_login():
+                t.locator('#logout').click()
+                expect(t.locator('#auth')).to_be_visible()
+                t.locator('#auth-form input[name=email]').fill('original@example.com')
+                t.locator('#auth-form input[name=password]').fill('test-password-12345')
+                t.locator('#auth-submit').click()
+                expect(t.locator('#room-title')).to_have_text('Old classroom',timeout=20000)
+            old_login()
+            saved='Old classroom\nClassroom code: ABCD123456\nPrivate key: '+fixture['raw']+'\nKeep this file private.'
+            t.locator('#upgrade-form input[type=file]').set_input_files(
+                {'name':'classroom-invitation.txt','mimeType':'text/plain','buffer':saved.encode()})
+            t.locator('#upgrade-form button').click()
+            expect(t.locator('#modal-title')).to_have_text('Invite students')
+            assert len(t.locator('.key-box').inner_text())==4
+            t.locator('#close-modal').click()
+            expect(t.locator('.bubble')).to_have_text('Older message')
+            old_login()
+            expect(t.locator('.bubble')).to_have_text('Older message')
+            expect(t.locator('#modal')).not_to_be_visible()
             assert not errors, errors
             browser.close()
-            print('PASS: teacher/student signup, classroom keys, chat persistence and threads, encrypted upload/download, private summary, assignment submission, MCQ grading, expand, mobile, browser encryption round-trip; no page errors.')
+            print('PASS: signup, single four-digit passkey, approval, sign-in restores encrypted content, chat, files, whiteboard, assignments, MCQs, mobile and encryption.')
     finally:
         server.shutdown()
         runner.join()
