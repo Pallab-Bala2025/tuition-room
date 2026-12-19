@@ -107,6 +107,28 @@ def test_whiteboard_live_updates_and_ownership(classroom):
     assert teacher.call(path,first,'PUT').status_code == 409
     assert student.get(path+'?since=1').json == {**second,'version':2}
 
+def test_notification_scope_and_read_state(classroom):
+    teacher, student, outsider, r = classroom
+    path = f'/rooms/{r}'
+    thread = student.call(path+'/threads', {'title':'Revision'}).json['id']
+    teacher.call(path+'/messages', {'thread_id':thread,'payload':cipher('private')})
+    first = student.get('/notifications').json
+    assert first['unread']==1 and first['items'][0]['target']==thread
+    assert 'payload' not in first['items'][0]
+    assert teacher.get('/notifications').json['unread']==0
+    assert outsider.get('/notifications').json['items']==[]
+    mark={'id':first['items'][0]['id'],'through':True}
+    outsider.call('/notifications/read',mark)
+    assert student.get('/notifications').json['unread']==1
+    task=teacher.call(path+'/tasks',{'title':'Read','description':'Chapter 2','due':'2027-02-02'}).json['id']
+    student.call('/notifications/read',mark)
+    assert student.get('/notifications').json['unread']==1
+    student.call(f'/tasks/{task}/submit',cipher())
+    assert teacher.get('/notifications').json['items'][0]['kind']=='task'
+    teacher.call(f'/tasks/{task}',method='DELETE')
+    assert student.get('/notifications').json['unread']==0
+    assert teacher.get('/notifications').json['items']==[]
+
 def test_assignment_document_lifecycle(classroom):
     teacher,student,outsider,r=classroom
     path = f'/rooms/{r}/tasks'

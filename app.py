@@ -50,6 +50,30 @@ class Member(db.Model):
     user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False)
     __table_args__ = (db.UniqueConstraint('room_id', 'user_id'),)
 
+class Notification(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    recipient = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False, index=True)
+    room_id = db.Column(db.Integer, db.ForeignKey('room.id'), nullable=False)
+    target = db.Column(db.Integer, nullable=False)
+    kind = db.Column(db.String(12), nullable=False)
+    label = db.Column(db.String(320), nullable=False)
+    created = db.Column(db.String(40), default=now)
+    seen = db.Column(db.Boolean, nullable=False, default=False)
+
+def notify(room_id, kind, target, label, teacher_only=False):
+    # Store routing metadata only. Encrypted messages and solutions stay private.
+    if teacher_only:
+        recipients = [db.session.get(Room, room_id).teacher_id]
+    else:
+        recipients = db.session.scalars(db.select(Member.user_id).filter_by(room_id=room_id))
+    sender = me()
+    db.session.add_all(Notification(recipient=uid, room_id=room_id, kind=kind,
+                                    target=target, label=f'{sender.name} {label}')
+                       for uid in recipients if uid != sender.id)
+
+def remove_alerts(room_id, kind, target):
+    Notification.query.filter_by(room_id=room_id, kind=kind, target=target).delete()
+
 class Thread(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     room_id = db.Column(db.Integer, db.ForeignKey('room.id'), nullable=False)
@@ -175,7 +199,7 @@ def create_app(config=None):
     def csrf():
         # A polling tab can outlive its login, or another tab may sign in as a
         # different user. Do not hand that tab a different classroom session.
-        if request.method == 'GET' and request.endpoint in ('state', 'board_state'):
+        if request.method == 'GET' and request.endpoint in ('state', 'board_state', 'notifications'):
             supplied = request.headers.get('X-CSRF-Token')
             if supplied and not secrets.compare_digest(supplied, session.get('csrf', '')):
                 abort(403, 'Session changed. Refresh the page to sign in again.')
@@ -342,22 +366,44 @@ def create_app(config=None):
                         attachment=attachments.get(t.id), submissions=submissions.get(t.id, [])) for t in tasks],
             quizzes=[dict(id=q.id, title=q.title, questions=q.questions if teacher else [dict(prompt=p['prompt'], options=p['options']) for p in q.questions], attempts=attempts(q)) for q in quizzes])
 
+    @app.get('/api/notifications')
+    @login_required
+    def notifications():
+        query = Notification.query.filter_by(recipient=me().id)
+        latest = query.join(Room).add_columns(Room.name).order_by(Notification.id.desc()).limit(50)
+        return jsonify(unread=query.filter_by(seen=False).count(), items=[
+            dict(id=n.id, kind=n.kind, target=n.target, room=n.room_id, classroom=name,
+                 label=n.label, seen=n.seen, created=n.created) for n, name in latest])
+
+    @app.post('/api/notifications/read')
+    @login_required
+    def mark_read():
+        data = request.get_json()
+        item_id = data.get('id')
+        if type(item_id) is not int or not 0 < item_id < 2**31:
+            abort(400, 'Choose a notification.')
+        query = Notification.query.filter_by(recipient=me().id, seen=False)
+        condition = Notification.id <= item_id if data.get('through') is True else Notification.id == item_id
+        query.filter(condition).update({'seen':True}, synchronize_session=False)
+        db.session.commit()
+        return jsonify(ok=True)
+
     @app.get('/api/rooms/<int:room_id>/board')
     @login_required
     def board_state(room_id):
         room_access(room_id)
-        board = db.session.get(Whiteboard, room_id)
-        version = board.version if board else 0
+        version = db.session.scalar(db.select(Whiteboard.version).filter_by(room_id=room_id)) or 0
         if request.args.get('since', type=int) == version:
             return jsonify(version=version)
-        return jsonify(version=version, payload=board.payload if board else None)
+        board = db.session.get(Whiteboard, room_id) if version else None
+        return jsonify(version=board.version if board else 0, payload=board.payload if board else None)
 
     @app.put('/api/rooms/<int:room_id>/board')
     @login_required
     def update_board(room_id):
         room_access(room_id, teacher=True)
         data = request.get_json()
-        payload = encrypted(data.get('payload'), 40016)
+        payload = encrypted(data.get('payload'), 350000)
         board = db.session.get(Whiteboard, room_id)
         if type(data.get('version')) is not int or data['version'] != (board.version if board else 0):
             abort(409, 'The whiteboard changed on another device.')
@@ -384,6 +430,7 @@ def create_app(config=None):
         if thread.room_id != room_id:
             abort(403)
         db.session.add(Message(room_id=room_id, thread_id=thread.id, user_id=me().id, payload=encrypted(data.get('payload'), 12000)))
+        notify(room_id, 'chat', thread.id, f'sent a message in {thread.title}')
         db.session.commit()
         return jsonify(ok=True)
 
@@ -467,6 +514,8 @@ def create_app(config=None):
                 db.session.add(attachment)
         if not task.description and not attachment:
             abort(400, 'Write instructions or attach an assignment document.')
+        action = 'updated' if item_id else 'posted'
+        notify(room_id, 'task', task.id, f'{action} an assignment · {task.title}')
         db.session.commit()
         return jsonify(id=task.id)
 
@@ -493,6 +542,7 @@ def create_app(config=None):
         task = db.get_or_404(Task, item_id)
         room_access(task.room_id, teacher=True)
         TaskAttachment.query.filter_by(task_id=task.id).delete()
+        remove_alerts(task.room_id, 'task', task.id)
         Submission.query.filter_by(task_id=task.id).delete()
         db.session.delete(task)
         db.session.commit()
@@ -510,6 +560,7 @@ def create_app(config=None):
         submission.payload = encrypted(request.get_json(), 2_870_000)
         submission.created = now()
         db.session.add(submission)
+        notify(task.room_id, 'task', task.id, f'submitted work · {task.title}', teacher_only=True)
         db.session.commit()
         return jsonify(ok=True)
 
@@ -541,6 +592,9 @@ def create_app(config=None):
             clean.append(dict(prompt=prompt, options=options, answer=q['answer']))
         quiz.questions = clean
         db.session.add(quiz)
+        db.session.flush()
+        action = 'updated' if item_id else 'posted'
+        notify(room_id, 'quiz', quiz.id, f'{action} a test · {quiz.title}')
         db.session.commit()
         return jsonify(id=quiz.id)
 
@@ -550,6 +604,7 @@ def create_app(config=None):
         quiz = db.get_or_404(Quiz, item_id)
         room_access(quiz.room_id, teacher=True)
         Attempt.query.filter_by(quiz_id=item_id).delete()
+        remove_alerts(quiz.room_id, 'quiz', item_id)
         db.session.delete(quiz)
         db.session.commit()
         return jsonify(ok=True)
@@ -568,6 +623,7 @@ def create_app(config=None):
             abort(400, 'Answer every question before submitting.')
         score = sum(a == q['answer'] for a, q in zip(answers, quiz.questions))
         db.session.add(Attempt(quiz_id=item_id, user_id=me().id, score=score, total=len(answers)))
+        notify(quiz.room_id, 'quiz', quiz.id, f'completed a test · {quiz.title}', teacher_only=True)
         db.session.commit()
         return jsonify(score=score, total=len(answers))
 

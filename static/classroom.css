@@ -1,0 +1,94 @@
+.top-tools,.top-tools button,.reader-title,.page-tools,#ink-tools {
+  display:flex;align-items:center;gap:8px
+}
+.top-tools button,#ink-tools button,.page-tools button {
+  background:#f2f5f1;color:#245d49;border:1px solid #e1e8df;
+  padding:7px 11px;font-weight:600;font-size:13px;white-space:nowrap
+}
+.top-tools button:hover,.page-tools button:hover,#ink-tools button:hover {background:#e4efe5}
+.top-tools svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.top-tools b{font-size:11px;min-width:19px;padding:1px 5px;border-radius:20px;background:#245d49;color:white}
+.top-tools #unread{background:#b4402c}
+#inbox{width:min(540px,95vw);padding:0}
+#inbox .modal-heading{position:sticky;top:0;background:white;z-index:1;border-bottom:1px solid var(--line);padding:12px 18px;margin:0}
+#inbox-content{padding:0 14px 16px}
+#inbox .tabs{margin:15px 0}
+#read-all{margin:12px 0 6px}
+.activity-row{display:grid;width:100%;align-items:center;text-align:left;grid-template-columns:22px 1fr auto;gap:10px;padding:13px 10px;background:#fff;border-bottom:1px solid var(--line);color:var(--ink);font-size:13px}
+.activity-row strong{display:block;overflow-wrap:anywhere;font-weight:600}
+.activity-row small,.activity-row>span:last-child{color:#5b7267;font-size:12px}
+.activity-symbol{font-size:18px;text-align:center}
+.activity-symbol.finished{background:#dff4e6;color:#13663c;border-radius:50%;font-size:15px}
+.activity-row.unseen{background:#edf6ec;margin:3px 0}
+.unseen .activity-symbol{color:#23835c;font-size:12px}
+.activity-row:hover{background:#e7efe7}
+#toast{overflow-wrap:anywhere;pointer-events:none}
+.board-surface{display:flex;flex:1;min-height:0;align-items:stretch;overflow:auto}
+.board-surface #board-text{min-width:0;flex:1}
+.board-surface:has(#sketch:not([hidden])) #board-text{height:auto;resize:none}
+#draw-toggle{font-size:12px;padding:6px 12px;color:var(--green);font-weight:600}
+#sketch{width:63%;min-width:0;border-left:1px solid var(--line);display:flex;flex-direction:column;justify-content:center;background:#fafcf9}
+#ink-tools{flex-wrap:wrap;padding:9px 12px;gap:6px;border-bottom:1px solid var(--line);background:#fff}
+#ink-tools button,#ink-tools select{font-size:12px;padding:6px 9px}
+#ink-tools button:disabled,.page-tools button:disabled{cursor:default}
+#ink-tools button[aria-pressed=true],#draw-toggle[aria-pressed=true]{background:var(--green);color:white}
+#ink-tools input{width:32px;height:32px;padding:2px;cursor:pointer}
+#ink-tools select{width:94px}
+#ink-canvas{background-color:#fff;background-image:radial-gradient(#dce7df 1px,transparent 1px);background-size:20px 20px;display:block;width:100%;height:auto;aspect-ratio:16/9;flex:none}
+#ink-canvas.editable{touch-action:none;cursor:crosshair}
+#ink-limit:not(:empty){color:#a43f32;padding:7px}
+#board-panel.expanded .board-surface{flex-direction:column}
+#board-panel.expanded #sketch{width:100%;flex:1;min-height:0;border:0}
+#board-panel.expanded #ink-canvas{margin:auto;width:min(100%, max(270px,calc((100dvh - 300px)*16/9)))}
+#board-panel.expanded .board-surface:has(#sketch:not([hidden])) #board-text{flex:0 0 112px;min-height:100px}
+#board-panel.expanded #ink-tools{justify-content:center}
+.library-body{display:flex;min-height:0;flex:1}
+.library-body>.panel-content{min-width:0}
+#docs-panel:has(#library-reader:not([hidden])){grid-column:1/-1;grid-row:1;height:clamp(510px,75vh,880px)}
+#docs-panel.expanded:has(#library-reader:not([hidden])){height:auto}
+.library-body:has(#library-reader:not([hidden]))>.panel-content{flex:0 0 clamp(240px,31%,360px)}
+#library-reader{min-width:0;flex:1;border-left:1px solid var(--line)}
+.reader{height:100%;display:flex;flex-direction:column;background:#fff;color:var(--ink)}
+.reader-title{padding:10px 14px;flex-wrap:wrap}
+.reader-title strong{flex:1;min-width:80px;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.reader-title .secondary{padding:5px 9px;font-size:12px}
+.page-tools{justify-content:center;padding:6px 10px;background:#f4f7f3;border-block:1px solid #dce4dc;gap:5px;flex-wrap:wrap}
+.page-tools button{min-width:32px;padding:3px 7px;font-size:17px;background:white}
+.page-tools button[data-action=fit]{font-size:12px;height:34px}
+.page-tools span{font-size:13px;min-width:54px;text-align:center}
+.page-tools button[data-action=minus]{margin-left:10px}
+.pdf-paper{flex:1;min-height:0;background:#e4e9e5;overflow:auto;overscroll-behavior:contain;padding:12px 0;scrollbar-gutter:stable}
+.pdf-paper canvas{display:block;height:auto;margin:auto;background:white;box-shadow:0 2px 8px #102b231c}
+.pdf-paper p{padding:24px}
+#reader-dialog{width:100vw;height:100dvh;max-height:100dvh;max-width:none;padding:0;margin:0;border:0;border-radius:0}
+#reader-dialog .reader-title{padding:12px 22px}
+#task-file button,.solution-content button{margin:4px}
+@media(max-width:950px){
+  #open-alerts span{display:none}
+  .topbar{padding-inline:15px;gap:10px}
+  .topbar>span:first-child{max-width:35%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .board-surface{flex-direction:column}
+  #sketch{width:100%;border-left:0;border-top:1px solid var(--line)}
+  #ink-tools{justify-content:center}
+  .board-surface:has(#sketch:not([hidden])) #board-text{flex:none;height:120px}
+}
+@media(max-width:680px){
+  .topbar .connection{display:none}
+  .top-tools button{gap:5px;padding:6px 8px}
+  .topbar>span:first-child{max-width:none;flex:1}
+  .library-body{flex-direction:column}
+  .library-body:has(#library-reader:not([hidden]))>.panel-content{flex:0 0 172px;padding:10px}
+  .library-body:has(#library-reader:not([hidden])) .upload-zone{padding:8px}
+  .library-body:has(#library-reader:not([hidden])) .upload-zone :is(.upload-symbol,b,small){display:none}
+  #docs-panel:has(#library-reader:not([hidden])){height:clamp(620px,90dvh,800px)}
+  #library-reader{border-top:1px solid var(--line);border-left:0}
+  .reader-title{padding:6px 9px;gap:4px}
+  .reader-title strong{flex-basis:100%}
+  .reader-title .icon-button{margin-left:auto}
+  .page-tools{padding-inline:3px;gap:3px}
+  .board .panel-header>div:last-child{flex:1;justify-content:flex-end}
+  #ink-tools{padding-inline:5px}
+  #ink-tools button{padding:5px 7px}
+  #board-panel.expanded #sketch{justify-content:flex-start;min-height:max-content}
+  .activity-row{grid-template-columns:18px 1fr auto;padding:12px 4px;gap:6px}
+}

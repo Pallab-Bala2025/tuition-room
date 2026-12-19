@@ -1,4 +1,5 @@
 import {encrypt, decrypt} from './crypto.js';
+import {createDrawing} from './drawing.js';
 
 const field = document.querySelector('#board-text');
 const status = document.querySelector('#board-status');
@@ -15,7 +16,8 @@ export function openBoard(api, roomId, key, canEdit) {
   let version = -1, reading = false, saving = false, conflict = false;
   let timer, poll, pendingSave;
   const current = () => active === board;
-  board.stop = () => { clearInterval(poll); clearTimeout(timer); };
+  const ink = createDrawing(markDirty);
+  board.stop = () => { clearInterval(poll); clearTimeout(timer); ink.destroy(); };
   field.value = '';
   field.readOnly = true;
   field.placeholder = key ? (canEdit ? 'Type here to share notes with the class…' : 'Your teacher’s notes will appear here as they type.') : 'Unlock the classroom to see the whiteboard.';
@@ -32,18 +34,20 @@ export function openBoard(api, roomId, key, canEdit) {
       if (result.version !== version) {
         const text = result.payload ? await decrypt(key, result.payload, scope) : '';
         if (!current() || board.dirty || result.version <= version) return;
+        const notes = ink.load(text);
         const follow = field.scrollHeight - field.scrollTop - field.clientHeight < 32;
         const oldTop = field.scrollTop;
-        field.value = text;
+        if (field.value !== notes) field.value = notes;
         field.scrollTop = follow ? field.scrollHeight : oldTop;
         version = result.version;
         field.readOnly = !canEdit;
+        ink.setEditable(canEdit);
       }
       status.textContent = canEdit ? 'Live · Auto-save on' : 'Live · Teacher’s board';
     } catch (err) {
       if (current() && !board.dirty) {
         status.textContent = err.status === 403 ? 'Refresh to sign in again' : 'Reconnecting…';
-        if (err.status === 403) field.readOnly = true;
+        if (err.status === 403) { field.readOnly = true; ink.setEditable(false); }
       }
     } finally { reading = false; }
   }
@@ -61,17 +65,18 @@ export function openBoard(api, roomId, key, canEdit) {
   }
   async function save() {
     saving = true;
-    const text = field.value;
+    const text = ink.pack(field.value);
     let retryDelay = 300;
     try {
       const payload = await encrypt(key, text, scope);
       const result = await api(path, 'PUT', {version, payload});
       if (!current()) return;
       version = result.version;
-      board.dirty = field.value !== text;
+      board.dirty = ink.pack(field.value) !== text;
       if (!board.dirty) status.textContent = 'Live · Saved';
     } catch (err) {
       if (!current()) return;
+      if (err.status === 409 || err.status === 403) ink.setEditable(false);
       if (err.status === 409) {
         conflict = true;
         field.readOnly = true;
@@ -90,12 +95,13 @@ export function openBoard(api, roomId, key, canEdit) {
       if (current() && board.dirty) schedule(retryDelay);
     }
   }
-  field.oninput = () => {
+  function markDirty() {
     if (!canEdit || version < 0 || conflict) return;
     board.dirty = true;
     status.textContent = 'Sharing…';
     schedule(300);
   };
+  field.oninput = markDirty;
   reload.onclick = () => {
     if (!confirm('Replace your unsaved text with the latest classroom board?')) return;
     board.dirty = conflict = false;

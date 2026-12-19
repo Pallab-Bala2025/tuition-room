@@ -25,14 +25,16 @@ Optional: copy `.env.example` to `.env`, generate a stable secret with `python -
 1. Sign up as a **teacher**, then create a classroom.
 2. Save the classroom invitation. It contains a join code and a private encryption key. Share it privately with trusted students.
 3. Students sign up as **students**, join with the code, and unlock with the key. Use a separate browser profile or private window to test both roles at once.
-4. Teachers type directly on the **Whiteboard**. Students see edits automatically while their classroom tab is visible and unlocked. Updates usually appear in about a second, depending on the connection. The board saves the latest text, up to 10,000 characters per classroom. Select and delete the text to clear the board for everyone. The expand icon opens a larger view.
+4. Teachers can type directly on the **Whiteboard** or choose **Draw** to use a pen, change colors, erase or undo strokes. Students see the encrypted notes and drawing while their classroom tab is visible and unlocked. Updates usually appear in about a second. The board saves up to 10,000 characters and a sketch of up to 800 strokes or 24,000 points. **Clear drawing** preserves the typed notes. Hiding a sketch on the teacher's screen leaves it visible to students.
    Chat in the default conversation or click **New chat** to create another named classroom conversation. All threads and messages remain saved. Use **Load older messages** to read older history.
-5. Upload PDF, DOCX, TXT, or Markdown documents. Files and their names are encrypted before upload and stored in the database. Open a file to download or summarize it.
+5. Upload PDF, DOCX, TXT, or Markdown documents. Files and their names are encrypted before upload and stored in the database. PDFs open beside the library or below it on mobile. Use **Full view** for a larger page, **Restore** or Escape to return, and **Summary & file** for summaries or downloads. Assignment and solution PDFs also have a **View PDF** option.
 6. Under **Assignments**, teachers choose **Add task** and enter a title and due date. They can write instructions, attach a worksheet, or do both. Students choose **Add solution**, type an answer or select a document, then choose **Submit solution**. Both fields can be used together. Each file can be a PDF, DOCX, TXT or Markdown document up to 2 MB.
    - **✓ Submitted** appears when the solution has been saved. It indicates receipt only. A replacement overwrites the previous text and file.
    - The teacher sees a submission count and can choose **Manage** to see each student's status and open their work. The assignment gets a class-wide tick once every enrolled student has submitted. Students see only their own work.
    - Teachers also manage MCQ tests. Students can take each test once. The server calculates scores and locks test editing after the first attempt.
 7. Each panel has an expand button. Escape restores its normal size. The layout also works on mobile.
+8. **To-do** combines the current classroom's assignments and tests. A student submission or attempt moves the item to **Completed**. For teachers, completion means all current students have submitted.
+9. The bell shows the latest 50 notifications across your classrooms. Open an alert to visit the chat, assignment or test. Students receive updates when teachers post or edit work. Teachers receive submission alerts. The app checks while open and visible, with no device permissions or background push. Notification records contain names, titles and timestamps. Message and solution contents stay encrypted.
 
 ## Deploy on Render's free plan
 
@@ -83,7 +85,7 @@ No software can be guaranteed unhackable. This is a working small-classroom appl
 
 | Data | Protection |
 | --- | --- |
-| Whiteboard text and chat message bodies | Browser AES-256-GCM encryption with classroom key |
+| Whiteboard text, drawings and chat message bodies | Browser AES-256-GCM encryption with classroom key |
 | Uploaded documents and filenames, including assignment worksheets | Browser AES-256-GCM encryption with classroom key |
 | Student response text and attached submission files | Browser AES-256-GCM encryption with classroom key; server restricts access to student and teacher |
 | Account names, email, classroom and thread names, membership, timestamps | Server-side records, protected in transit by HTTPS |

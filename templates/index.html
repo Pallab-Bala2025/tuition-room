@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#215e4a"><title>Tuition Room · A little space for big ideas</title><link rel="stylesheet" href="/static/style.css"><script src="/static/app.js" type="module"></script></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#215e4a"><title>Tuition Room · A little space for big ideas</title><link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/classroom.css"><script src="/static/app.js" type="module"></script></head>
 <body>
 <div id="toast" role="status" aria-live="polite" hidden></div>
 <section id="auth" class="auth-layout">
@@ -9,25 +9,47 @@
 </section>
 <div id="app" hidden>
  <aside class="sidebar"><a class="brand" href="/">◈ <span>tuition<span class="light">room</span></span></a><div class="side-label">YOUR WORKSPACE</div><button class="nav-item active" id="overview">▦ <span>Classroom</span></button><div class="side-divider"></div><label class="side-label" for="room-select">MY CLASSROOMS</label><select id="room-select" aria-label="Select classroom"></select><button class="subtle" id="room-action">＋ Join classroom</button><div class="side-bottom"><div class="security-note"><span>♧</span><b>A private place to learn</b><p>Chat, files, and submissions are encrypted with your classroom key.</p><button class="text-button" id="privacy">How privacy works ↗</button></div><div class="profile"><div class="avatar" id="user-avatar"></div><div><b id="user-name"></b><small id="user-role"></small></div><button id="logout" class="icon-button" title="Sign out" aria-label="Sign out">↪</button></div></div></aside>
- <main><header class="topbar"><span>Workspace <span class="muted">/</span> <b id="breadcrumb">Your classroom</b></span><span class="connection" id="connection">● Connected</span></header><div class="workspace"><div class="page-heading"><div><div class="eyebrow" id="date-label"></div><h1 id="room-title">Your learning starts here.</h1><p id="room-subtitle" class="muted">One place to connect, explore, and make progress.</p></div><div class="heading-actions"><button id="unlock" class="secondary" hidden>♧ Unlock classroom</button><button id="invite" class="secondary" hidden>Invite & key ↗</button></div></div>
+ <main><header class="topbar"><span>Workspace <span class="muted">/</span> <b id="breadcrumb">Your classroom</b></span><div class="top-tools">
+  <button id="open-todos" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6l2 2 4-4M12 6h9M3 13l2 2 4-4M12 13h9M4 20h17"/></svg>To-do <b id="todo-count">0</b></button>
+  <button id="open-alerts" aria-label="Notifications"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10a7 7 0 0 1 14 0c0 6 2 7 2 7H3s2-1 2-7M10 20a2.4 2.4 0 0 0 4 0"/></svg><span>Notifications</span><b id="unread" hidden>0</b></button>
+  <span class="connection" id="connection">● Connected</span></div></header><div class="workspace"><div class="page-heading"><div><div class="eyebrow" id="date-label"></div><h1 id="room-title">Your learning starts here.</h1><p id="room-subtitle" class="muted">One place to connect, explore, and make progress.</p></div><div class="heading-actions"><button id="unlock" class="secondary" hidden>♧ Unlock classroom</button><button id="invite" class="secondary" hidden>Invite & key ↗</button></div></div>
  <div id="welcome" class="welcome"><div class="welcome-icon">✦</div><h2>A classroom of possibilities.</h2><p>Create or join a classroom to bring your learning together.</p><button id="welcome-action" class="primary">Get started →</button></div>
  <div id="dashboard" hidden>
  <section class="panel board" id="board-panel" aria-labelledby="board-title">
    <div class="panel-header">
      <div><span class="panel-icon green" aria-hidden="true">✎</span><h2 id="board-title">Whiteboard</h2></div>
-     <div><span id="board-status">Connecting…</span><button id="board-reload" class="text-button" hidden>Reload board</button>
+     <div><button id="draw-toggle" hidden class="secondary" aria-pressed="false">✎ Draw</button><span id="board-status">Connecting…</span><button id="board-reload" class="text-button" hidden>Reload board</button>
        <button class="expand icon-button" data-panel="board-panel" aria-label="Expand whiteboard">⤢</button>
      </div>
    </div>
+   <div class="board-surface">
    <textarea id="board-text" aria-label="Live whiteboard" readonly maxlength="10000" autocomplete="off" spellcheck="false"></textarea>
+     <div id="sketch" hidden>
+       <div id="ink-tools" role="group" aria-label="Drawing tools" hidden>
+         <button id="pen" aria-pressed="true">Pen</button>
+         <input type="color" id="ink" value="#205c48" aria-label="Pen color">
+         <select id="weight" aria-label="Pen thickness"><option value="3">Thin</option><option value="6" selected>Medium</option><option value="12">Thick</option></select>
+         <button id="eraser" aria-pressed="false">Eraser</button>
+         <button id="undo-stroke">Undo</button><button id="clear-ink">Clear drawing</button>
+       </div>
+       <canvas id="ink-canvas" width="1440" height="810" aria-label="Shared classroom drawing"></canvas>
+       <small id="ink-limit" role="status"></small>
+     </div>
+   </div>
  </section>
  <div class="stats"><div><span class="stat-icon green">♧</span><span><b id="member-count">0</b><small>Classroom members</small></span></div><div><span class="stat-icon peach">▤</span><span><b id="doc-count">0</b><small>Shared documents</small></span></div><div><span class="stat-icon lavender">✓</span><span><b id="task-count">0</b><small>Assignments</small></span></div><div><span class="stat-icon yellow">✦</span><span><b id="quiz-count">0</b><small>Knowledge checks</small></span></div></div>
  <div class="dashboard-grid">
  <section class="panel chat-panel" id="chat-panel"><div class="panel-header"><div><span class="panel-icon green">☏</span><h2>Classroom chat</h2><span class="pill">Encrypted</span></div><button class="expand icon-button" data-panel="chat-panel" aria-label="Expand classroom chat">⤢</button></div><div class="chat-toolbar"><select id="thread-select" aria-label="Chat conversation"></select><button class="text-button" id="new-thread">＋ New chat</button></div><div id="messages" class="messages"></div><form id="chat-form" class="chat-compose"><input name="message" required maxlength="4000" autocomplete="off" placeholder="Share a thought or ask a question…" aria-label="Message"><button class="primary" aria-label="Send message">↑</button></form><div class="panel-foot">♧ Saved automatically · visible to this classroom</div></section>
- <section class="panel" id="docs-panel"><div class="panel-header"><div><span class="panel-icon peach">▤</span><h2>Learning library</h2></div><button class="expand icon-button" data-panel="docs-panel" aria-label="Expand learning library">⤢</button></div><div class="panel-content"><label class="upload-zone" id="upload-zone"><input id="doc-upload" type="file" accept=".pdf,.txt,.md,.docx"><span class="upload-symbol">↥</span><b>Make room for new ideas</b><span>Choose a document to upload</span><small>PDF, DOCX, TXT, MD · up to 2 MB · encrypted</small></label><div class="section-label">SHARED WITH YOUR CLASSROOM</div><div id="documents"></div></div><div class="panel-foot">✦ Private basic summaries · optional AI study notes</div></section>
+ <section class="panel" id="docs-panel"><div class="panel-header"><div><span class="panel-icon peach">▤</span><h2>Learning library</h2></div><button class="expand icon-button" data-panel="docs-panel" aria-label="Expand learning library">⤢</button></div><div class="library-body"><div class="panel-content"><label class="upload-zone" id="upload-zone"><input id="doc-upload" type="file" accept=".pdf,.txt,.md,.docx"><span class="upload-symbol">↥</span><b>Make room for new ideas</b><span>Choose a document to upload</span><small>PDF, DOCX, TXT, MD · up to 2 MB · encrypted</small></label><div class="section-label">SHARED WITH YOUR CLASSROOM</div><div id="documents"></div></div>
+    <section id="library-reader" aria-label="PDF preview" hidden></section></div><div class="panel-foot">✦ Private basic summaries · optional AI study notes</div></section>
  <section class="panel" id="tasks-panel"><div class="panel-header"><div><span class="panel-icon lavender">✓</span><h2>Assignments</h2></div><div><button id="add-task" class="text-button teacher-only">＋ Add task</button><button class="expand icon-button" data-panel="tasks-panel" aria-label="Expand assignments">⤢</button></div></div><div class="panel-content" id="tasks"></div><div class="panel-foot">Small steps today. Real progress tomorrow.</div></section>
  <section class="panel" id="quizzes-panel"><div class="panel-header"><div><span class="panel-icon yellow">✦</span><h2>Knowledge checks</h2></div><div><button id="add-quiz" class="text-button teacher-only">＋ Create test</button><button class="expand icon-button" data-panel="quizzes-panel" aria-label="Expand knowledge checks">⤢</button></div></div><div class="panel-content" id="quizzes"></div><div class="panel-foot">A chance to practice, reflect, and grow.</div></section>
  </div><footer>Made for your next little breakthrough. <span>tuitionroom</span></footer></div></div></main>
 </div>
+<dialog id="reader-dialog" aria-label="Expanded PDF reader"></dialog>
+<dialog id="inbox" aria-labelledby="inbox-title">
+  <div class="modal-heading"><h2 id="inbox-title"></h2><button class="icon-button" id="inbox-close" aria-label="Close list">×</button></div>
+  <div id="inbox-content"></div>
+</dialog>
 <dialog id="modal"><div class="modal-heading"><h2 id="modal-title"></h2><button id="close-modal" class="icon-button" aria-label="Close dialog">×</button></div><div id="modal-body"></div></dialog>
 </body></html>

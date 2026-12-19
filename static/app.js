@@ -1,4 +1,5 @@
 import {openBoard,closeBoard,canLeaveBoard} from './whiteboard.js';
+import {previewPDF, closePDF, readPDF, previewAttachment} from './reader.js';
 import {newKey,importKey,encrypt,decrypt,bytesToBase64,base64ToBytes} from './crypto.js';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -10,7 +11,7 @@ function toast(message){$('#toast').textContent=message;$('#toast').hidden=false
 async function api(path,method='GET',body){
   const r=await fetch('/api'+path,{method,headers:{'Content-Type':'application/json','X-CSRF-Token':csrf||''},body:body===undefined?undefined:JSON.stringify(body)});
   const data=await r.json().catch(()=>({error:'Unexpected server response. Please try again.'}));
-  if(!r.ok){if(r.status===401&&user){closeBoard();user=null;key=null;rawKey=null;sessionStorage.clear();$('#app').hidden=true;$('#auth').hidden=false;}throw Object.assign(new Error(data.error||'Request failed.'), {status:r.status});}return data;
+  if(!r.ok){if(r.status===401&&user){closeBoard();closePDF();resetInbox();close();user=null;key=null;rawKey=null;sessionStorage.clear();$('#app').hidden=true;$('#auth').hidden=false;}throw Object.assign(new Error(data.error||'Request failed.'), {status:r.status});}return data;
 }
 function on(id,event,fn){$(id).addEventListener(event,async e=>{try{await fn(e);}catch(error){toast(error.message);}});}
 function modal(title,html){$('#modal-title').textContent=title;$('#modal-body').innerHTML=html;if(!$('#modal').open)$('#modal').showModal();}
@@ -21,12 +22,12 @@ function setAuth(mode){signup=mode;$('#name-field').hidden=!mode;$('#role-field'
 on('#login-tab','click',()=>setAuth(false));on('#signup-tab','click',()=>setAuth(true));
 bindForm('#auth-form',async form=>{try{const data=await api(signup?'/signup':'/login','POST',Object.fromEntries(new FormData(form)));csrf=data.csrf;user=data.user;form.reset();await start();}catch(e){$('#auth-error').textContent=e.message;}});
 async function start(){
- $('#auth').hidden=true;$('#app').hidden=false;$('#user-name').textContent=user.name;$('#user-role').textContent=user.role;$('#user-avatar').textContent=user.name.slice(0,2).toUpperCase();$('#room-action').textContent=teacher()?'＋ Create classroom':'＋ Join classroom';document.querySelectorAll('.teacher-only').forEach(e=>e.hidden=!teacher());$('#date-label').textContent=new Date().toLocaleDateString([],{weekday:'long',month:'long',day:'numeric'}).toUpperCase();await loadRooms();
+ $('#auth').hidden=true;$('#app').hidden=false;$('#user-name').textContent=user.name;$('#user-role').textContent=user.role;$('#user-avatar').textContent=user.name.slice(0,2).toUpperCase();$('#room-action').textContent=teacher()?'＋ Create classroom':'＋ Join classroom';document.querySelectorAll('.teacher-only').forEach(e=>e.hidden=!teacher());$('#date-label').textContent=new Date().toLocaleDateString([],{weekday:'long',month:'long',day:'numeric'}).toUpperCase();resetInbox();await loadRooms();await pollAlerts();
 }
 async function loadRooms(selected){rooms=await api('/rooms');$('#room-select').innerHTML=rooms.map(r=>`<option value="${r.id}">${esc(r.name)}</option>`).join('')||'<option>No classrooms yet</option>';if(rooms.length){await selectRoom(selected||rooms[0].id);}else{room=null;$('#welcome').hidden=false;$('#dashboard').hidden=true;$('#invite').hidden=true;$('#unlock').hidden=true;}}
 async function selectRoom(id){
  if (!await canLeaveBoard()) { $('#room-select').value = room.id; return; }
- closeBoard();revision++;room=rooms.find(r=>r.id===Number(id));threadId=null;state=null;key=null;rawKey=sessionStorage.getItem(`room-key:${room.id}`);if(rawKey){try{key=await importKey(rawKey);await decrypt(key,room.key_check,'tuition:key-check');}catch{key=null;rawKey=null;sessionStorage.removeItem(`room-key:${room.id}`);}}
+ closeBoard();closePDF();docRequest++;revision++;room=rooms.find(r=>r.id===Number(id));threadId=null;state=null;key=null;rawKey=sessionStorage.getItem(`room-key:${room.id}`);if(rawKey){try{key=await importKey(rawKey);await decrypt(key,room.key_check,'tuition:key-check');}catch{key=null;rawKey=null;sessionStorage.removeItem(`room-key:${room.id}`);}}
  $('#room-select').value=room.id;$('#room-title').textContent=room.name;$('#breadcrumb').textContent=room.name;$('#room-subtitle').textContent=teacher()?'A little guidance. A world of possibility.':'Your next little breakthrough starts here.';$('#welcome').hidden=true;$('#dashboard').hidden=false;$('#invite').hidden=false;$('#unlock').hidden=!!key;openBoard(api,room.id,key,teacher());await refresh(true);if(!key)unlockModal();
 }
 on('#room-select','change',e=>selectRoom(e.target.value));
@@ -46,29 +47,45 @@ on('#logout','click',async()=>{if(!await canLeaveBoard())return;await api('/logo
 on('#close-modal','click',close);
 on('#privacy','click',()=>modal('Privacy, clearly explained',`<p><b>End-to-end encrypted:</b> whiteboard notes, chat messages, document names and contents, and student submission text/files. Your browser uses AES-256-GCM through Web Crypto. The server stores ciphertext, not the classroom key.</p><p><b>Classroom key:</b> shared with all trusted members. This is classroom-level encryption, not individual recipient encryption. Access controls restrict submissions to their student and teacher. Share the key privately and save a backup. There is no key recovery or automatic rotation.</p><p><b>Not end-to-end encrypted:</b> account and member names, classroom names, thread titles, assignments, tests, scores, timestamps, and membership. HTTPS protects these in transit.</p><p><b>Summaries:</b> basic summaries run locally. Optional AI summaries send up to 30,000 characters of decrypted text through this server to Google Gemini only when you select the consent checkbox. Summaries are not saved on the server.</p><p>No camera, microphone, location, notifications, or clipboard permissions are requested. File selection uses the normal upload picker. No software can guarantee absolute security; this app has not received an independent security audit.</p>`));
 document.querySelectorAll('.expand').forEach(button=>button.addEventListener('click',()=>{const panel=document.getElementById(button.dataset.panel);const expanded=panel.classList.toggle('expanded');button.textContent=expanded?'×':'⤢';button.setAttribute('aria-label',expanded?'Restore panel':'Expand panel');}));
-document.addEventListener('keydown',e=>{if(e.key==='Escape')document.querySelectorAll('.panel.expanded').forEach(p=>{p.classList.remove('expanded');p.querySelector('.expand').textContent='⤢';});});
+document.addEventListener('keydown',e=>{if(e.key==='Escape' && !$('dialog[open]'))document.querySelectorAll('.panel.expanded').forEach(p=>{p.classList.remove('expanded');p.querySelector('.expand').textContent='⤢';});});
 on('#overview','click',()=>window.scrollTo({top:0,behavior:'smooth'}));
 async function readable(payload,kind){if(!key)return '🔒 Unlock your classroom to read this.';try{return await decrypt(key,payload,context(kind));}catch{return 'Unable to decrypt. The classroom key or encrypted content may be incorrect.';}}
 let lastState='';
-async function refresh(force=false){if(!room)return;const id=room.id,rev=revision;const data=await api(`/rooms/${id}/state${threadId?'?thread='+threadId:''}`);if(rev!==revision||id!==room?.id)return;const signature=JSON.stringify(data);if(!force&&lastState===signature)return;lastState=signature;if(state?.thread_id===data.thread_id&&state.messages.length&&data.messages.length&&state.messages[0].id<data.messages[0].id){const combined=new Map([...state.messages,...data.messages].map(m=>[m.id,m]));data.messages=[...combined.values()].sort((a,b)=>a.id-b.id);data.has_older=state.has_older;}state=data;threadId=data.thread_id;$('#thread-select').innerHTML=data.threads.map(t=>`<option value="${t.id}">${esc(t.title)}</option>`).join('');$('#thread-select').value=threadId;$('#member-count').textContent=data.members.length;$('#doc-count').textContent=data.documents.length;$('#task-count').textContent=data.tasks.length;$('#quiz-count').textContent=data.quizzes.length;await Promise.all([renderMessages(),renderDocs()]);renderTasks();renderQuizzes();}
+let docRequest=0, refreshRequest=0;
+async function refresh(force=false){if(!room)return;const id=room.id,rev=revision,request=++refreshRequest;const data=await api(`/rooms/${id}/state${threadId?'?thread='+threadId:''}`);if(request!==refreshRequest||rev!==revision||id!==room?.id)return;const signature=JSON.stringify(data);if(!force&&lastState===signature)return;lastState=signature;if(state?.thread_id===data.thread_id&&state.messages.length&&data.messages.length&&state.messages[0].id<data.messages[0].id){const combined=new Map([...state.messages,...data.messages].map(m=>[m.id,m]));data.messages=[...combined.values()].sort((a,b)=>a.id-b.id);data.has_older=state.has_older;}state=data;threadId=data.thread_id;$('#thread-select').innerHTML=data.threads.map(t=>`<option value="${t.id}">${esc(t.title)}</option>`).join('');$('#thread-select').value=threadId;$('#member-count').textContent=data.members.length;$('#doc-count').textContent=data.documents.length;$('#task-count').textContent=data.tasks.length;$('#quiz-count').textContent=data.quizzes.length;await Promise.all([renderMessages(),renderDocs()]);renderTasks();renderQuizzes();updateTodos();}
 async function renderMessages(){const box=$('#messages');const atBottom=box.scrollTop+box.clientHeight>=box.scrollHeight-60;const html=await Promise.all(state.messages.map(async m=>`<div class="message ${m.user.id===user.id?'mine':''}"><div class="message-meta">${esc(m.user.name)} · ${esc(when(m.created))}</div><div class="bubble">${esc(await readable(m.payload,`chat:${threadId}`))}</div></div>`));box.innerHTML=(state.has_older?'<button id="older" class="text-button">Load older messages ↑</button>':'')+(html.join('')||empty('☏','Your conversation starts here. Say hello!'));if(atBottom)box.scrollTop=box.scrollHeight;if(state.has_older)on('#older','click',async()=>{const older=await api(`/rooms/${room.id}/state?thread=${threadId}&before=${state.messages[0].id}`);state.messages=[...older.messages,...state.messages];state.has_older=older.has_older;await renderMessages();});}
 on('#thread-select','change',async e=>{threadId=Number(e.target.value);await refresh(true);$('#messages').scrollTop=$('#messages').scrollHeight;});
 on('#new-thread','click',()=>{modal('Start a new conversation',`<p class="muted">Chat threads are shared with everyone in this classroom. Previous conversations stay saved.</p><form id="thread-form"><label>Conversation title<input name="title" required maxlength="100" placeholder="e.g. Questions before the exam"></label><button class="primary" type="submit">Create chat</button></form>`);bindForm('#thread-form',async form=>{const t=await api(`/rooms/${room.id}/threads`,'POST',{title:form.elements.title.value});threadId=t.id;close();await refresh(true);});});
 bindForm('#chat-form',async form=>{if(!key){unlockModal();return;}const message=form.elements.message.value.trim();if(!message)return;await api(`/rooms/${room.id}/messages`,'POST',{thread_id:threadId,payload:await encrypt(key,message,context(`chat:${threadId}`))});form.reset();await refresh(true);$('#messages').scrollTop=$('#messages').scrollHeight;});
 function validFile(file){if(!/\.(pdf|txt|md|docx)$/i.test(file.name))throw new Error('Choose a PDF, DOCX, TXT, or Markdown document.');if(file.size>2*1024*1024)throw new Error('Please choose a file smaller than 2 MB.');if(!file.size)throw new Error('This file is empty.');}
-on('#doc-upload','change',async e=>{try{const file=e.target.files[0];if(!file)return;if(!key){unlockModal();return;}validFile(file);toast('Encrypting and saving your document…');await api(`/rooms/${room.id}/documents`,'POST',{metadata:await encrypt(key,JSON.stringify({name:file.name,size:file.size}),context('metadata')),file:await encrypt(key,new Uint8Array(await file.arrayBuffer()),context('document'))});toast('Document encrypted and saved.');await refresh(true);}finally{e.target.value='';}});
-async function renderDocs(){const docs=await Promise.all(state.documents.map(async d=>{let metadata={name:'Locked document',size:0};if(key){try{metadata=JSON.parse(await decrypt(key,d.metadata,context('metadata')));}catch{metadata.name='Unable to decrypt document';}}d.decoded=metadata;return `<div class="list-item"><span class="file-icon">${esc(metadata.name.split('.').pop().slice(0,4).toUpperCase())}</span><div class="item-info"><b>${esc(metadata.name)}</b><small>${esc(d.user.name)} · ${metadata.size?Math.ceil(metadata.size/1024)+' KB · ':''}${esc(when(d.created))}</small></div><button class="text-button" data-document="${d.id}">Open ↗</button></div>`;}));$('#documents').innerHTML=docs.join('')||empty('▤','A fresh shelf. Upload your first learning resource.');$('#documents').querySelectorAll('[data-document]').forEach(b=>b.addEventListener('click',()=>openDocument(Number(b.dataset.document)).catch(e=>toast(e.message))));}
+on('#doc-upload','change',async e=>{try{const file=e.target.files[0];if(!file)return;if(!key){unlockModal();return;}validFile(file);toast('Encrypting and saving your document…');const uploaded = await api(`/rooms/${room.id}/documents`,'POST',{metadata:await encrypt(key,JSON.stringify({name:file.name,size:file.size}),context('metadata')),file:await encrypt(key,new Uint8Array(await file.arrayBuffer()),context('document'))});toast('Document encrypted and saved.');await refresh(true);if (/\.pdf$/i.test(file.name) && state.documents.some(d=>d.id===uploaded.id)) await openDocument(uploaded.id);}finally{e.target.value='';}});
+async function renderDocs(){const opened=$('#library-reader').dataset.documentId;
+ if (opened && !state.documents.some(d=>d.id===Number(opened))) closePDF();
+ const docs=await Promise.all(state.documents.map(async d=>{let metadata={name:'Locked document',size:0};if(key){try{metadata=JSON.parse(await decrypt(key,d.metadata,context('metadata')));}catch{metadata.name='Unable to decrypt document';}}d.decoded=metadata;return `<div class="list-item"><span class="file-icon">${esc(metadata.name.split('.').pop().slice(0,4).toUpperCase())}</span><div class="item-info"><b>${esc(metadata.name)}</b><small>${esc(d.user.name)} · ${metadata.size?Math.ceil(metadata.size/1024)+' KB · ':''}${esc(when(d.created))}</small></div><button class="text-button" data-document="${d.id}">Open</button></div>`;}));$('#documents').innerHTML=docs.join('')||empty('▤','A fresh shelf. Upload your first learning resource.');$('#documents').querySelectorAll('[data-document]').forEach(b=>b.addEventListener('click',()=>openDocument(Number(b.dataset.document)).catch(e=>toast(e.message))));}
 function downloadBlob(blob,name){const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);}
 async function extractText(bytes,name){
  if(/\.(txt|md)$/i.test(name))return new TextDecoder().decode(bytes).slice(0,100000);
- if(/\.pdf$/i.test(name)){const pdfjs=await import('./vendor/pdf.mjs');pdfjs.GlobalWorkerOptions.workerSrc='/static/vendor/pdf.worker.mjs';const pdf=await pdfjs.getDocument({data:bytes.slice(),isEvalSupported:false}).promise;try{let text='';for(let i=1;i<=Math.min(pdf.numPages,100)&&text.length<100000;i++){const page=await pdf.getPage(i);const content=await page.getTextContent();text+=content.items.map(x=>x.str||'').join(' ')+'\n';}return text;}finally{await pdf.destroy();}}
+ if(/\.pdf$/i.test(name)){const pdf=await readPDF(bytes);try{let text='';for(let i=1;i<=Math.min(pdf.numPages,100)&&text.length<100000;i++){const page=await pdf.getPage(i);const content=await page.getTextContent();text+=content.items.map(x=>x.str||'').join(' ')+'\n';}return text;}finally{await pdf.destroy();}}
  if(/\.docx$/i.test(name)){await loadMammoth();return (await window.mammoth.extractRawText({arrayBuffer:bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength)})).value.slice(0,100000);}
  throw new Error('This document type cannot be summarized.');
 }
 let mammothReady;
 function loadMammoth(){return mammothReady??=new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='/static/vendor/mammoth.browser.min.js';s.onload=resolve;s.onerror=()=>{mammothReady=null;reject(new Error('Document reader is unavailable. Please try again.'));};document.head.append(s);});}
 function basicSummary(text){const sentences=text.replace(/\s+/g,' ').match(/[^.!?]+[.!?]+|[^.!?]+$/g)||[];const words=text.toLowerCase().match(/[a-z]{4,}/g)||[];const stop=new Set(['that','this','with','from','have','were','they','their','which','there','when','will','been','into','about','your','these','would']);const frequency={};words.forEach(w=>{if(!stop.has(w))frequency[w]=(frequency[w]||0)+1;});const ranked=sentences.map((s,i)=>({s:s.trim(),i,score:(s.toLowerCase().match(/[a-z]{4,}/g)||[]).reduce((n,w)=>n+(frequency[w]||0),0)/Math.sqrt(s.length||1)})).filter(x=>x.s.length>20);const selected=ranked.sort((a,b)=>b.score-a.score).slice(0,5).sort((a,b)=>a.i-b.i);return 'PRIVATE BASIC SUMMARY · selected sentences, not generative AI\n\n'+(selected.length?selected.map(x=>'• '+x.s).join('\n\n'):text.slice(0,1500));}
-async function openDocument(id){if(!key){unlockModal();return;}const doc=state.documents.find(d=>d.id===id);modal(doc.decoded.name,'<p class="muted">Decrypting in your browser…</p>');const bytes=await decrypt(key,await api(`/documents/${id}`),context('document'),true);if(!$('#modal').open)return;
+async function openDocument(id) {
+  if(!key){unlockModal();return;}
+  const request=++docRequest;
+  const doc=state.documents.find(d=>d.id===id);
+  const name=doc.decoded.name;
+  const scope=context('document');
+  const bytes=await decrypt(key,await api('/documents/'+id),scope,true);
+  if(request!==docRequest || !user || !state.documents.some(d=>d.id===id)) return;
+  if (/\.pdf$/i.test(name)) {
+    previewPDF(id,name,bytes,()=>documentActions(doc,bytes));
+  } else documentActions(doc,bytes);
+}
+function documentActions(doc,bytes) {
+ const id=doc.id;
  modal(doc.decoded.name,`<p class="muted">Encrypted and saved · ${Math.ceil(bytes.length/1024)} KB</p><div class="modal-actions"><button id="download-doc" class="secondary">Download document ↓</button><button id="basic-summary" class="primary">Private basic summary</button>${teacher()||doc.user.id===user.id?'<button id="delete-doc" class="text-button danger">Delete</button>':''}</div><label class="check-label"><input id="ai-consent" type="checkbox" ${aiAvailable?'':'disabled'}><span>I agree to send up to 30,000 characters of decrypted document text through this server to Google Gemini for AI summarization. ${aiAvailable?'':'AI is not configured by the host yet.'}</span></label><button id="ai-summary" class="secondary" disabled>✦ Generate AI study notes</button><div class="notice">Private summaries stay in this browser. Scanned PDFs need selectable text. For large documents, only the first 100 pages / 100,000 characters are read.</div><div id="summary-output" class="summary-output" aria-live="polite"></div>`);
  on('#download-doc','click',()=>downloadBlob(new Blob([bytes],{type:'application/octet-stream'}),doc.decoded.name));
  let text;async function getText(){text??=await extractText(bytes,doc.decoded.name);if(!text.trim())throw new Error('No readable text found. Scanned PDFs need OCR before uploading.');return text;}
@@ -163,17 +180,26 @@ async function showTaskFile(task, container) {
     const button = document.createElement('button');
     button.className = 'secondary task-download';
     button.textContent = 'Download ' + metadata.name;
-    button.onclick = async () => {
+    async function openFile(preview) {
       button.disabled = true;
       try {
         const payload = await api(`/tasks/${task.id}/attachment`);
         const bytes = await decrypt(key, payload, context('task-document'), true);
-        downloadBlob(new Blob([bytes], {type:'application/octet-stream'}), metadata.name);
+        if (preview) previewAttachment(metadata.name,bytes);
+        else downloadBlob(new Blob([bytes], {type:'application/octet-stream'}), metadata.name);
       } catch {
         container.textContent = 'Could not open this document. Reopen the task and try again.';
       } finally { button.disabled = false; }
     };
+    button.onclick = () => openFile(false);
     container.replaceChildren(button);
+    if (/\.pdf$/i.test(metadata.name)) {
+      const preview = document.createElement('button');
+      preview.className='primary';
+      preview.textContent='View PDF';
+      preview.onclick=()=>openFile(true);
+      container.prepend(preview);
+    }
   } catch { container.textContent = 'Could not read the document with this classroom key.'; }
 }
 
@@ -198,6 +224,13 @@ async function showSolution(task, submission, container) {
       button.textContent = 'Download ' + data.attachment.name;
       button.onclick = () => downloadBlob(new Blob([base64ToBytes(data.attachment.data)], {type:'application/octet-stream'}), data.attachment.name);
       container.append(button);
+      if (/\.pdf$/i.test(data.attachment.name)) {
+        const preview = document.createElement('button');
+        preview.className='primary';
+        preview.textContent='View PDF';
+        preview.onclick=()=>previewAttachment(data.attachment.name, base64ToBytes(data.attachment.data));
+        container.append(preview);
+      }
     }
   } catch { container.textContent = 'Could not load this solution. Check the classroom key and try again.'; }
 }
@@ -290,6 +323,121 @@ function quizModal(id){const quiz=state.quizzes.find(q=>q.id===id);if(teacher())
  if(quiz.attempts.length){const a=quiz.attempts[0];modal(quiz.title,`<div class="result-score">${a.score}<small> / ${a.total}</small></div><p class="muted">Your result is saved and visible to your teacher. Keep practicing!</p>`);return;}
  modal(quiz.title,`<p class="notice">Choose one answer per question. You can submit this test once. Closing the window before submitting discards your selections.</p><form id="attempt-form">${quiz.questions.map((q,i)=>`<fieldset class="question"><legend>${i+1}. ${esc(q.prompt)}</legend>${q.options.map((o,j)=>`<label class="option"><input type="radio" required name="q${i}" value="${j}"><span>${esc(o)}</span></label>`).join('')}</fieldset>`).join('')}<button class="primary" type="submit">Submit answers →</button></form>`);bindForm('#attempt-form',async f=>{const result=await api(`/quizzes/${id}/attempt`,'POST',{answers:quiz.questions.map((_,i)=>Number(new FormData(f).get('q'+i)))});await refresh(true);modal('A little progress, made.',`<div class="result-score">${result.score}<small> / ${result.total}</small></div><p>Your result has been saved. Your teacher can see how you did.</p>`);});
 }
+const inbox = $('#inbox');
+let listing, completed = false, alerts = [], lastAlert, alertRequest = 0;
+const kindName = {chat:'Chat',task:'Assignment',quiz:'Test'};
+function resetInbox() {
+  inbox.close();
+  alerts=[];
+  lastAlert=undefined;
+  alertRequest++;
+  $('#inbox-content').replaceChildren();
+  $('#open-todos').hidden=true;
+  $('#unread').hidden=true;
+}
+function todoItems() {
+  const total = teacher() ? state.members.filter(m=>m.role==='student').length : 1;
+  return [...state.tasks.map(t=>({...t,kind:'task',count:t.submissions.length})),
+    ...state.quizzes.map(q=>({...q,kind:'quiz',count:q.attempts.length}))]
+    .map(item=>({...item,done:total>0 && item.count===total,total}))
+    .sort((a,b)=>(a.due||'9999').localeCompare(b.due||'9999') || b.id-a.id);
+}
+function updateTodos() {
+  const items = todoItems();
+  const pending = items.filter(i=>!i.done).length;
+  $('#open-todos').hidden=false;
+  $('#todo-count').textContent=pending;
+  if (listing!=='todo' || !inbox.open) return;
+  const today = new Date();
+  const localDay = new Date(today.getTime()-today.getTimezoneOffset()*60000).toISOString().slice(0,10);
+  const rows = items.filter(item=>item.done===completed).map(item=>{
+    const due = item.due ? (item.due<localDay && !item.done?'Overdue · ':'Due ')+item.due : 'MCQ test';
+    const status = teacher() ? item.count+' of '+item.total+' submitted' : item.done ? 'Submitted' : 'Open';
+    return `<button class="activity-row" data-kind="${item.kind}" data-target="${item.id}">
+        <span class="activity-symbol ${item.done?'finished':''}">${item.done?'✓':'○'}</span>
+        <span><small>${kindName[item.kind]} · ${esc(due)}</small><strong>${esc(item.title)}</strong></span>
+        <span>${status} ›</span></button>`;
+  });
+  $('#inbox-content').innerHTML=`<div class="tabs">
+    <button data-tab="pending" class="${!completed?'selected':''}">To do (${pending})</button>
+    <button data-tab="done" class="${completed?'selected':''}">Completed (${items.length-pending})</button></div>
+    ${rows.join('') || empty('✓',completed?'No completed work yet.':'All caught up.')}`;
+}
+function renderAlerts() {
+  if (!inbox.open || listing!=='alerts') return;
+  const rows=alerts.map(a=>`<button class="activity-row ${a.seen?'':'unseen'}" data-notice="${a.id}">
+      <span class="activity-symbol">${a.seen?'':'●'}</span>
+      <span><small>${esc(a.classroom)} · ${kindName[a.kind]} · ${esc(when(a.created))}</small>
+      <strong>${esc(a.label)}</strong></span><span>›</span></button>`);
+  $('#inbox-content').innerHTML=rows.length?
+    '<button class="text-button" id="read-all">Mark all as read</button>'+rows.join(''):
+    empty('◇','New messages, assignments and tests will appear here.');
+}
+async function pollAlerts() {
+  if (!user || document.hidden) return;
+  const request=++alertRequest;
+  const data=await api('/notifications');
+  if(request!==alertRequest) return;
+  const newest=data.items[0]?.id || 0;
+  if(lastAlert!==undefined && newest>lastAlert && !data.items[0].seen) {
+    toast(data.items[0].classroom+' · '+data.items[0].label);
+  }
+  lastAlert=newest;
+  $('#unread').hidden=!data.unread;
+  $('#unread').textContent=data.unread;
+  if(JSON.stringify(alerts)!==JSON.stringify(data.items)) {
+    alerts=data.items;
+    renderAlerts();
+  }
+}
+function openList(type) {
+  listing=type;
+  completed=false;
+  $('#inbox-title').textContent=type==='todo'?'Assignments & tests':'Notifications';
+  inbox.showModal();
+  if(type==='todo') updateTodos();
+  else {renderAlerts();pollAlerts().catch(e=>toast(e.message));}
+}
+on('#open-todos','click',()=>openList('todo'));
+on('#open-alerts','click',()=>openList('alerts'));
+on('#inbox-close','click',()=>inbox.close());
+on('#inbox-content','click',async e=>{
+  const button=e.target.closest('button');
+  if (!button) return;
+  if (button.dataset.tab) { completed=button.dataset.tab==='done';updateTodos();return; }
+  if (button.id==='read-all') {
+    await api('/notifications/read','POST',{id:alerts[0].id,through:true});
+    await pollAlerts();
+    return;
+  }
+  const notice=alerts.find(a=>a.id===Number(button.dataset.notice));
+  const {kind,target}=notice || button.dataset;
+  const id=Number(target);
+  inbox.close();
+  if (notice && !notice.seen) {
+    await api('/notifications/read','POST',{id:notice.id});
+    await pollAlerts();
+  }
+  if (notice && room?.id!==notice.room) {
+    if (!rooms.some(r=>r.id===notice.room)) rooms=await api('/rooms');
+    await selectRoom(notice.room);
+    if(room.id!==notice.room) return;
+  }
+  if(kind==='chat') threadId=id;
+  await refresh(true);
+  if(kind==='chat') {
+    $('#chat-panel').scrollIntoView({block:'center'});
+    $('#messages').scrollTop=$('#messages').scrollHeight;
+    if(key) $('#chat-form input').focus({preventScroll:true});
+  } else if ((kind==='task'?state.tasks:state.quizzes).some(i=>i.id===id)) {
+    if ($('#modal').open && !key) {
+      $('#modal').addEventListener('close',()=>{if (key) kind==='task'?taskModal(id):quizModal(id);},{once:true});
+    } else if(kind==='task') taskModal(id);
+    else quizModal(id);
+  } else toast('This item is no longer available.');
+});
+setInterval(()=>pollAlerts().catch(()=>{}),6000);
+document.addEventListener('visibilitychange',()=>pollAlerts().catch(()=>{}));
 async function init(){const data=await api('/session');csrf=data.csrf;user=data.user;aiAvailable=data.ai_available;if(user)await start();}
 init().catch(e=>toast(e.message));
 setInterval(async()=>{if(!user||!room||document.hidden||polling||$('#modal').open)return;polling=true;try{await refresh();$('#connection').textContent='● Connected';}catch{$('#connection').textContent='○ Reconnecting…';}finally{polling=false;}},6000);
