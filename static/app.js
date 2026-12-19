@@ -49,7 +49,7 @@ async function openRoomKey(selected, raw) {
 
 async function selectRoom(id){
   if (!await canLeaveBoard()) { $('#room-select').value = room.id; return; }
-  closeBoard();closePDF();docRequest++;
+  closeBoard();closePDF();docRequest++;downloadedPDFs.clear();
   const rev=++revision;
   room=rooms.find(r=>r.id===Number(id));
   threadId=null;state=null;key=null;rawKey=null;
@@ -196,8 +196,70 @@ function validFile(file){if(!/\.(pdf|txt|md|docx)$/i.test(file.name))throw new E
 on('#doc-upload','change',async e=>{try{const file=e.target.files[0];if(!file)return;if(!key){unlockModal();return;}validFile(file);toast('Encrypting and saving your document…');const uploaded = await api(`/rooms/${room.id}/documents`,'POST',{metadata:await encrypt(key,JSON.stringify({name:file.name,size:file.size}),context('metadata')),file:await encrypt(key,new Uint8Array(await file.arrayBuffer()),context('document'))});toast('Document encrypted and saved.');await refresh(true);if (/\.pdf$/i.test(file.name) && state.documents.some(d=>d.id===uploaded.id)) await openDocument(uploaded.id);}finally{e.target.value='';}});
 async function renderDocs(){const opened=$('#library-reader').dataset.documentId;
  if (opened && !state.documents.some(d=>d.id===Number(opened))) closePDF();
- const docs=await Promise.all(state.documents.map(async d=>{let metadata={name:'Locked document',size:0};if(key){try{metadata=JSON.parse(await decrypt(key,d.metadata,context('metadata')));}catch{metadata.name='Unable to decrypt document';}}d.decoded=metadata;return `<div class="list-item"><span class="file-icon">${esc(metadata.name.split('.').pop().slice(0,4).toUpperCase())}</span><div class="item-info"><b>${esc(metadata.name)}</b><small>${esc(d.user.name)} · ${metadata.size?Math.ceil(metadata.size/1024)+' KB · ':''}${esc(when(d.created))}</small></div><button class="text-button" data-document="${d.id}">Open</button></div>`;}));$('#documents').innerHTML=docs.join('')||empty('▤','A fresh shelf. Upload your first learning resource.');$('#documents').querySelectorAll('[data-document]').forEach(b=>b.addEventListener('click',()=>openDocument(Number(b.dataset.document)).catch(e=>toast(e.message))));}
-function downloadBlob(blob,name){const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);}
+ const docs=await Promise.all(state.documents.map(async d=>{let metadata={name:'Locked document',size:0};if(key){try{metadata=JSON.parse(await decrypt(key,d.metadata,context('metadata')));}catch{metadata.name='Unable to decrypt document';}}d.decoded=metadata;return `<div class="list-item"><span class="file-icon">${esc(metadata.name.split('.').pop().slice(0,4).toUpperCase())}</span><div class="item-info"><b>${esc(metadata.name)}</b><small>${esc(d.user.name)} · ${metadata.size?Math.ceil(metadata.size/1024)+' KB · ':''}${esc(when(d.created))}</small></div><button class="text-button" data-document="${d.id}">${isPDF(metadata.name)?'PDF options':'Open'}</button></div>`;}));$('#documents').innerHTML=docs.join('')||empty('▤','A fresh shelf. Upload your first learning resource.');$('#documents').querySelectorAll('[data-document]').forEach(b=>b.addEventListener('click',()=>openDocument(Number(b.dataset.document)).catch(e=>toast(e.message))));}
+function downloadBlob(blob,name) {
+  const url=URL.createObjectURL(blob);
+  const link=document.createElement('a');
+  link.href=url;
+  link.download=name;
+  link.hidden=true;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),60000);
+}
+
+const downloadedPDFs=new Set();
+const isPDF=name=>/\.pdf$/i.test(name);
+const pdfToken=doc=>'library:'+doc.metadata.iv;
+function pdfSteps(container,name,bytes,token,view) {
+  const panel=document.createElement('section');
+  panel.className='pdf-steps';
+  panel.innerHTML=`<strong></strong>
+    <div role="status"></div>
+    <div class="pdf-buttons">
+      <button type="button" class="primary" data-pdf-download>Download PDF ↓</button>
+      <button type="button" class="secondary" data-pdf-view disabled>View PDF</button>
+    </div>`;
+  panel.querySelector('strong').textContent=name;
+  const status=panel.querySelector('[role=status]');
+  const download=panel.querySelector('[data-pdf-download]');
+  const preview=panel.querySelector('[data-pdf-view]');
+  status.textContent='Download this PDF first. Then choose View PDF to read it here.';
+  function ready(){
+    status.textContent='Download requested. You can now view the PDF here or open it from Downloads.';
+    download.textContent='Download again ↓';
+    download.className='secondary';
+    preview.className='primary';
+    preview.disabled=false;
+  }
+  if(downloadedPDFs.has(token)) ready();
+  download.onclick=()=>{
+    try {
+      downloadBlob(new Blob([bytes],{type:'application/pdf'}),name);
+      downloadedPDFs.add(token);
+      ready();
+      preview.focus();
+    } catch {
+      status.textContent='Unable to start the download. Please retry in your browser.';
+    }
+  };
+  preview.onclick=view;
+  container.append(panel);
+}
+
+function attachmentControls(container,name,bytes,token) {
+  if(isPDF(name)) {
+    pdfSteps(container,name,bytes,token,()=>previewAttachment(name,bytes));
+    return;
+  }
+  const button=document.createElement('button');
+  button.className='secondary task-download';
+  button.type='button';
+  button.textContent='Download '+name;
+  button.onclick=()=>downloadBlob(new Blob([bytes],{type:'application/octet-stream'}),name);
+  container.append(button);
+}
 async function extractText(bytes,name){
  if(/\.(txt|md)$/i.test(name))return new TextDecoder().decode(bytes).slice(0,100000);
  if(/\.pdf$/i.test(name)){const pdf=await readPDF(bytes);try{let text='';for(let i=1;i<=Math.min(pdf.numPages,100)&&text.length<100000;i++){const page=await pdf.getPage(i);const content=await page.getTextContent();text+=content.items.map(x=>x.str||'').join(' ')+'\n';}return text;}finally{await pdf.destroy();}}
@@ -211,18 +273,34 @@ async function openDocument(id) {
   if(!key){unlockModal();return;}
   const request=++docRequest;
   const doc=state.documents.find(d=>d.id===id);
+  if(!doc?.decoded) return;
   const name=doc.decoded.name;
   const scope=context('document');
-  const bytes=await decrypt(key,await api('/documents/'+id),scope,true);
-  if(request!==docRequest || !user || !state.documents.some(d=>d.id===id)) return;
-  if (/\.pdf$/i.test(name)) {
-    previewPDF(id,name,bytes,()=>documentActions(doc,bytes));
-  } else documentActions(doc,bytes);
+  modal(name,'<p id="preparing-document" role="status">Preparing your document…</p>');
+  const preparing=$('#preparing-document');
+  let bytes;
+  try {
+    const payload=await api('/documents/'+id);
+    if(request!==docRequest || !user) return;
+    bytes=await decrypt(key,payload,scope,true);
+  } catch(e) {
+    if(preparing.isConnected) preparing.textContent=e.status?e.message:'Unable to decrypt this file. Sign in again or ask for a fresh upload.';
+    return;
+  }
+  if(request!==docRequest || !user || !$('#modal').open || !preparing.isConnected) return;
+  if(!state.documents.some(d=>d.id===id)){close();return;}
+  documentActions(doc,bytes);
 }
 function documentActions(doc,bytes) {
  const id=doc.id;
- modal(doc.decoded.name,`<p class="muted">Encrypted and saved · ${Math.ceil(bytes.length/1024)} KB</p><div class="modal-actions"><button id="download-doc" class="secondary">Download document ↓</button><button id="basic-summary" class="primary">Private basic summary</button>${teacher()||doc.user.id===user.id?'<button id="delete-doc" class="text-button danger">Delete</button>':''}</div><label class="check-label"><input id="ai-consent" type="checkbox" ${aiAvailable?'':'disabled'}><span>I agree to send up to 30,000 characters of decrypted document text through this server to Google Gemini for AI summarization. ${aiAvailable?'':'AI is not configured by the host yet.'}</span></label><button id="ai-summary" class="secondary" disabled>✦ Generate AI study notes</button><div class="notice">Private summaries stay in this browser. Scanned PDFs need selectable text. For large documents, only the first 100 pages / 100,000 characters are read.</div><div id="summary-output" class="summary-output" aria-live="polite"></div>`);
- on('#download-doc','click',()=>downloadBlob(new Blob([bytes],{type:'application/octet-stream'}),doc.decoded.name));
+ modal(doc.decoded.name,`<p class="muted">Encrypted and saved · ${Math.ceil(bytes.length/1024)} KB</p><div id="library-pdf-steps"></div><div class="modal-actions"><button id="download-doc" class="secondary" ${isPDF(doc.decoded.name)?'hidden':''}>Download document ↓</button><button id="basic-summary" class="primary">Private basic summary</button>${teacher()||doc.user.id===user.id?'<button id="delete-doc" class="text-button danger">Delete</button>':''}</div><label class="check-label"><input id="ai-consent" type="checkbox" ${aiAvailable?'':'disabled'}><span>I agree to send up to 30,000 characters of decrypted document text through this server to Google Gemini for AI summarization. ${aiAvailable?'':'AI is not configured by the host yet.'}</span></label><button id="ai-summary" class="secondary" disabled>✦ Generate AI study notes</button><div class="notice">Private summaries stay in this browser. Scanned PDFs need selectable text. For large documents, only the first 100 pages / 100,000 characters are read.</div><div id="summary-output" class="summary-output" aria-live="polite"></div>`);
+ if(isPDF(doc.decoded.name)) {
+   pdfSteps($('#library-pdf-steps'),doc.decoded.name,bytes,pdfToken(doc),()=>{
+     close();
+     if($('#reader-dialog').open) return;
+     previewPDF(id,doc.decoded.name,bytes,()=>documentActions(doc,bytes));
+   });
+ } else on('#download-doc','click',()=>downloadBlob(new Blob([bytes],{type:'application/octet-stream'}),doc.decoded.name));
  let text;async function getText(){text??=await extractText(bytes,doc.decoded.name);if(!text.trim())throw new Error('No readable text found. Scanned PDFs need OCR before uploading.');return text;}
  on('#basic-summary','click',async e=>{e.target.disabled=true;$('#summary-output').textContent='Reading your document privately…';try{$('#summary-output').textContent=basicSummary(await getText());}catch(error){$('#summary-output').textContent=error.message;}finally{e.target.disabled=false;}});
  on('#ai-consent','change',e=>$('#ai-summary').disabled=!e.target.checked);
@@ -305,37 +383,19 @@ function taskEditor(task) {
 }
 on('#add-task','click',()=>taskEditor());
 
-async function showTaskFile(task, container) {
-  if (!key) {
-    container.textContent = 'Unlock the classroom to download this document.';
-    return;
-  }
+async function showTaskFile(task,container) {
+  if(!key){container.textContent='Unlock the classroom to download this document.';return;}
+  const rev=revision;
   try {
-    const metadata = JSON.parse(await decrypt(key, task.attachment, context('task-metadata')));
-    const button = document.createElement('button');
-    button.className = 'secondary task-download';
-    button.textContent = 'Download ' + metadata.name;
-    async function openFile(preview) {
-      button.disabled = true;
-      try {
-        const payload = await api(`/tasks/${task.id}/attachment`);
-        const bytes = await decrypt(key, payload, context('task-document'), true);
-        if (preview) previewAttachment(metadata.name,bytes);
-        else downloadBlob(new Blob([bytes], {type:'application/octet-stream'}), metadata.name);
-      } catch {
-        container.textContent = 'Could not open this document. Reopen the task and try again.';
-      } finally { button.disabled = false; }
-    };
-    button.onclick = () => openFile(false);
-    container.replaceChildren(button);
-    if (/\.pdf$/i.test(metadata.name)) {
-      const preview = document.createElement('button');
-      preview.className='primary';
-      preview.textContent='View PDF';
-      preview.onclick=()=>openFile(true);
-      container.prepend(preview);
-    }
-  } catch { container.textContent = 'Could not read the document with this classroom key.'; }
+    const metadata=JSON.parse(await decrypt(key,task.attachment,context('task-metadata')));
+    const payload=await api('/tasks/'+task.id+'/attachment');
+    if(!container.isConnected || rev!==revision) return;
+    const bytes=await decrypt(key,payload,context('task-document'),true);
+    container.replaceChildren();
+    attachmentControls(container,metadata.name,bytes,'task:'+task.attachment.iv);
+  } catch(e) {
+    container.textContent=e.status?e.message:'Could not open this document. Reopen the task and try again.';
+  }
 }
 
 async function showSolution(task, submission, container) {
@@ -354,18 +414,7 @@ async function showSolution(task, submission, container) {
       container.append(text);
     }
     if (data.attachment) {
-      const button = document.createElement('button');
-      button.className = 'secondary task-download';
-      button.textContent = 'Download ' + data.attachment.name;
-      button.onclick = () => downloadBlob(new Blob([base64ToBytes(data.attachment.data)], {type:'application/octet-stream'}), data.attachment.name);
-      container.append(button);
-      if (/\.pdf$/i.test(data.attachment.name)) {
-        const preview = document.createElement('button');
-        preview.className='primary';
-        preview.textContent='View PDF';
-        preview.onclick=()=>previewAttachment(data.attachment.name, base64ToBytes(data.attachment.data));
-        container.append(preview);
-      }
+      attachmentControls(container,data.attachment.name,base64ToBytes(data.attachment.data),'solution:'+payload.iv);
     }
   } catch { container.textContent = 'Could not load this solution. Check the classroom key and try again.'; }
 }

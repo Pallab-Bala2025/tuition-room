@@ -1,0 +1,7 @@
+static/vendor/*.mjs -text -diff
+static/vendor/**/*.bcmap binary
+static/vendor/**/*.pfb binary
+static/vendor/**/*.ttf binary
+static/vendor/**/*.wasm binary
+static/vendor/**/*.icc binary
+static/vendor/wasm/*.js -text -diff

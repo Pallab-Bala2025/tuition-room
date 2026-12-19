@@ -60,6 +60,18 @@
 .pdf-paper{flex:1;min-height:0;background:#e4e9e5;overflow:auto;overscroll-behavior:contain;padding:12px 0;scrollbar-gutter:stable}
 .pdf-paper canvas{display:block;height:auto;margin:auto;background:white;box-shadow:0 2px 8px #102b231c}
 .pdf-paper p{padding:24px}
+.pdf-steps{padding:15px;border-radius:12px;border:1px solid #dce7df;background:#f5f8f4;margin:12px 0}
+.pdf-steps strong{display:block;font-size:14px;overflow-wrap:anywhere}
+.pdf-steps [role=status]{font-size:13px;line-height:1.5;color:#465f54;margin:5px 0 12px}
+.pdf-buttons{display:flex;gap:8px;flex-wrap:wrap}
+.pdf-buttons button{flex:auto;font-size:13px;min-height:40px;padding:8px 10px}
+.pdf-buttons button:disabled{color:#6b756f;background:#edefec;cursor:default;opacity:.8}
+#library-pdf-steps strong{display:none}
+#modal-title{overflow-wrap:anywhere}
+#documents [data-document]{font-size:12px;white-space:nowrap;min-height:36px}
+.pdf-password{padding:18px;margin:12px auto;width:min(360px,94%);border-radius:12px;background:white}
+.pdf-password small{display:block;color:#a43f32;margin-bottom:8px}
+.pdf-paper [role=alert]{overflow-wrap:anywhere}
 #reader-dialog{width:100vw;height:100dvh;max-height:100dvh;max-width:none;padding:0;margin:0;border:0;border-radius:0}
 #reader-dialog .reader-title{padding:12px 22px}
 #task-file button,.solution-content button{margin:4px}

@@ -134,6 +134,18 @@ with tempfile.TemporaryDirectory(prefix='tuition-test-') as tmp:
             pdf_page.evaluate("""()=>{const p=document.createElement('p');p.style.breakBefore='page';p.textContent='Second page';document.body.appendChild(p)}""")
             pdf_bytes=pdf_page.pdf()
             pdf_page.close()
+            def download_then_view(page,selector,filename,content=pdf_bytes):
+                panel=page.locator(selector)
+                expect(panel).to_contain_text('Download this PDF first',timeout=10000)
+                preview=panel.locator('[data-pdf-view]')
+                expect(preview).to_be_disabled()
+                with page.expect_download(timeout=10000) as event:
+                    panel.locator('[data-pdf-download]').click()
+                assert event.value.suggested_filename==filename
+                assert Path(event.value.path()).read_bytes()==content
+                expect(preview).to_be_enabled()
+                preview.click()
+                assert len(page.context.pages)==1
             stream=io.BytesIO()
             with zipfile.ZipFile(stream,'w') as docx:
                 docx.writestr('[Content_Types].xml','<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
@@ -145,7 +157,13 @@ with tempfile.TemporaryDirectory(prefix='tuition-test-') as tmp:
                 expect(row).to_be_visible()
                 if filename.endswith('.pdf'):
                     preview=t.locator('#library-reader')
+                    expect(preview).to_be_hidden()
+                    download_then_view(t,'#library-pdf-steps','practice.pdf')
                     expect(preview.locator('canvas')).to_have_attribute('aria-label','practice.pdf · page 1 of 2',timeout=15000)
+                    assert preview.locator('canvas').evaluate("""c=>{
+                        const data=c.getContext('2d').getImageData(0,0,c.width,c.height).data;
+                        return data.some((v,i)=>i%4===0 && v<128);
+                    }""")
                     preview.get_by_role('button',name='Next page').click()
                     expect(preview.locator('canvas')).to_have_attribute('aria-label','practice.pdf · page 2 of 2')
                     preview.get_by_text('Full view',exact=False).click()
@@ -171,12 +189,9 @@ with tempfile.TemporaryDirectory(prefix='tuition-test-') as tmp:
             expect(s.locator('#tasks .task-badge')).to_have_text('To do')
             s.locator('#open-alerts').click()
             s.locator('#inbox').get_by_text('Teacher posted an assignment',exact=False).click()
-            s.get_by_role('button',name='View PDF').click()
+            download_then_view(s,'#task-file','worksheet.pdf')
             expect(s.locator('#reader-dialog canvas')).to_have_attribute('aria-label','worksheet.pdf · page 1 of 2')
             s.keyboard.press('Escape')
-            with s.expect_download() as handout:
-                s.get_by_role('button',name='Download worksheet.pdf').click()
-            assert Path(handout.value.path()).read_bytes()==pdf_bytes
             s.locator('#submission-form button').click()
             expect(s.locator('#submission-form [role=alert]')).to_contain_text('Type an answer')
             expect(s.locator('#tasks .complete')).to_have_count(0)
@@ -185,6 +200,7 @@ with tempfile.TemporaryDirectory(prefix='tuition-test-') as tmp:
             s.locator('#submission-form button').click()
             expect(s.locator('#submission-form [role=alert]')).to_contain_text('Please retry')
             expect(s.locator('#tasks .complete')).to_have_count(0)
+            s.locator('#submission-form input[type=file]').set_input_files({'name':'solution.pdf','mimeType':'application/pdf','buffer':pdf_bytes})
             s.locator('#submission-form button').click()
             expect(s.locator('#tasks .complete')).to_have_text('✓ Submitted')
             s.reload()
@@ -193,7 +209,18 @@ with tempfile.TemporaryDirectory(prefix='tuition-test-') as tmp:
             expect(t.locator('#tasks .complete')).to_have_text('✓ 1 of 1 submitted')
             t.locator('[data-task]').click()
             expect(t.locator('#submission-list')).to_contain_text('The roots are 2 and 3.')
+            download_then_view(t,'#task-file','worksheet.pdf')
+            expect(t.locator('#reader-dialog canvas')).to_have_attribute('aria-label','worksheet.pdf · page 1 of 2')
+            t.keyboard.press('Escape')
+            download_then_view(t,'#submission-list','solution.pdf')
+            expect(t.locator('#reader-dialog canvas')).to_have_attribute('aria-label','solution.pdf · page 1 of 2')
+            t.keyboard.press('Escape')
             t.locator('#close-modal').click()
+            s.locator('[data-task]').click()
+            download_then_view(s,'#submission-list','solution.pdf')
+            expect(s.locator('#reader-dialog canvas')).to_have_attribute('aria-label','solution.pdf · page 1 of 2')
+            s.keyboard.press('Escape')
+            s.locator('#close-modal').click()
             t.locator('#add-task').click()
             t.locator('#task-form input[name=title]').fill('Worksheet only')
             t.locator('#task-form input[type=file]').set_input_files({'name':'worksheet.txt','mimeType':'text/plain','buffer':text})
@@ -241,6 +268,7 @@ with tempfile.TemporaryDirectory(prefix='tuition-test-') as tmp:
             expect(t.locator('#chat-panel')).not_to_have_class('panel chat-panel expanded')
             s.set_viewport_size({'width':390,'height':844})
             s.locator('#documents .list-item').filter(has_text='practice.pdf').locator('button').click()
+            download_then_view(s,'#library-pdf-steps','practice.pdf')
             expect(s.locator('#library-reader canvas')).to_have_attribute('aria-label','practice.pdf · page 1 of 2')
             s.screenshot(path=str(output/'mobile-dashboard.png'),full_page=True)
             assert s.evaluate('document.documentElement.scrollWidth <= innerWidth')

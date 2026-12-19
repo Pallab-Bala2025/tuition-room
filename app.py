@@ -247,7 +247,13 @@ def create_app(config=None):
 
     @app.after_request
     def headers(response):
-        response.headers['Content-Security-Policy'] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+        # Only the bundled PDF worker needs WebAssembly for image decoders.
+        scripts = "'self' 'wasm-unsafe-eval'" if request.path == '/static/vendor/pdf.worker.mjs' else "'self'"
+        response.headers['Content-Security-Policy'] = f"default-src 'self'; script-src {scripts}; style-src 'self'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+        if request.endpoint == 'static' and request.path.endswith('.mjs'):
+            response.mimetype = 'text/javascript'
+        if request.endpoint == 'static' and request.path.endswith('.wasm'):
+            response.mimetype = 'application/wasm'
         response.headers['X-Content-Type-Options'] = 'nosniff'
         response.headers['Referrer-Policy'] = 'no-referrer'
         response.headers['Permissions-Policy'] = 'camera=(), microphone=(), geolocation=(), payment=()'
@@ -474,7 +480,9 @@ def create_app(config=None):
         return jsonify(members=[public_user(u) for u in users.values()],
             threads=[dict(id=t.id, title=t.title) for t in threads], thread_id=thread_id, has_older=has_older,
             messages=[dict(id=m.id, user=public_user(users[m.user_id]), payload=m.payload, created=m.created) for m in messages],
-            documents=[dict(id=d.id, metadata=d.metadata_cipher, user=public_user(users[d.user_id]), created=d.created) for d in Document.query.filter_by(room_id=room_id).order_by(Document.id.desc())],
+            documents=[dict(id=d.id, metadata=d.metadata_cipher, user=public_user(users[d.user_id]), created=d.created)
+                       for d in db.session.query(Document.id, Document.metadata_cipher, Document.user_id, Document.created)
+                       .filter(Document.room_id == room_id).order_by(Document.id.desc())],
             tasks=[dict(id=t.id, title=t.title, description=t.description, due=t.due,
                         attachment=attachments.get(t.id), submissions=submissions.get(t.id, [])) for t in tasks],
             quizzes=[dict(id=q.id, title=q.title, questions=q.questions if teacher else [dict(prompt=p['prompt'], options=p['options']) for p in q.questions], attempts=attempts(q)) for q in quizzes])
