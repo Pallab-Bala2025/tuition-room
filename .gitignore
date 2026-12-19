@@ -1,0 +1,13 @@
+node_modules/
+.venv/
+__pycache__/
+.pytest_cache/
+.env
+instance/
+*.sqlite*
+test-artifacts/
+pytest-cache-files-*/
+# Local build tracker
+/static/build-progress.json
+/static/progress.html
+/static/progress.js
